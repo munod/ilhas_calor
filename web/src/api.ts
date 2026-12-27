@@ -1,5 +1,5 @@
 import type { FeatureCollection, MultiPolygon, Point, Polygon } from "geojson";
-import type { BandProperties, Manifest, MapMode, Snapshot, StationProperties } from "./types";
+import type { BairrosDiagnostics, BandProperties, Manifest, MapMode, Snapshot, StationProperties } from "./types";
 
 export class ApiError extends Error {
   status: number;
@@ -43,13 +43,21 @@ export function getManifest(): Promise<Manifest> {
 export async function getSnapshotData(
   snapshot: Snapshot,
   mode: MapMode = "absolute",
-): Promise<{ surface: SurfaceCollection; stations: StationsCollection }> {
+): Promise<{
+  surface: SurfaceCollection;
+  stations: StationsCollection;
+  diagnostics: BairrosDiagnostics | null;
+}> {
   const surfaceUrl = mode === "anomaly" ? snapshot.anomaly_surface_url : snapshot.surface_url;
-  const [surface, stations] = await Promise.all([
+  const diagnosticsUrl = snapshot.bairros_url ? `/api/${snapshot.bairros_url}` : null;
+  const [surface, stations, diagnostics] = await Promise.all([
     fetchJson<SurfaceCollection>(`/api/${surfaceUrl}`, undefined),
     fetchJson<StationsCollection>(`/api/${snapshot.stations_url}`, undefined),
+    diagnosticsUrl
+      ? fetchJson<BairrosDiagnostics>(diagnosticsUrl, undefined).catch(() => null)
+      : Promise.resolve(null),
   ]);
-  return { surface, stations };
+  return { surface, stations, diagnostics };
 }
 
 export function getBairros(): Promise<BairrosCollection> {

@@ -17,6 +17,187 @@ export interface Validation {
   max_abs_error_c: number | null;
   baseline_mae_c?: number | null;
   elevation_adjusted?: boolean;
+  elevation_only_mae_c?: number | null;
+  covariate_mae_c?: number | null;
+  covariate_adjusted?: boolean;
+}
+
+export interface CovariateTerm {
+  name: string;
+  label: string;
+  coef_per_unit: number;
+  coef_std: number;
+  mean: number;
+  std: number;
+}
+
+export interface CovariateInfo {
+  mode: string;
+  active: boolean;
+  reason: string | null;
+  n_real: number;
+  n_city_real: number;
+  terms: CovariateTerm[];
+  r2: number | null;
+  loo_mae_c: number | null;
+  elevation_only_mae_c: number | null;
+  pure_idw_mae_c: number | null;
+  effect_min_c: number | null;
+  effect_max_c: number | null;
+  effect_clipped: boolean;
+  ridge_lambda?: number;
+  smooth_radius_m?: number;
+}
+
+export interface Correlations {
+  n_bairros: number;
+  min_area_km2: number;
+  pearson: Record<string, number | null>;
+  spearman: Record<string, number | null>;
+  partial_controlling_elevation: Record<string, number | null>;
+  note: string;
+}
+
+export interface StrataEntry {
+  label: string;
+  area_km2: number;
+  mean_anomaly_c: number | null;
+  mean_temp_c: number | null;
+  n_cells: number;
+}
+
+export interface SnapshotDiagnostics {
+  correlations: Correlations;
+  strata: Record<string, StrataEntry>;
+  bairros_count: number;
+}
+
+export interface BairroStats {
+  name: string;
+  region?: string | null;
+  admin_region?: string | null;
+  area_km2: number;
+  cell_count: number;
+  mean_temp_c: number | null;
+  mean_anomaly_c: number | null;
+  min_anomaly_c: number | null;
+  max_anomaly_c: number | null;
+  mean_elevation_m: number | null;
+  urban_fraction: number | null;
+  tree_fraction: number | null;
+  herbaceous_fraction?: number | null;
+  water_fraction?: number | null;
+  ndvi_mean: number | null;
+  ndvi_valid_fraction?: number | null;
+  wc_built_fraction?: number | null;
+  wc_tree_fraction?: number | null;
+}
+
+export interface BairrosDiagnostics {
+  snapshot_id: string;
+  reference_time: string;
+  reference_time_utc: string;
+  label_time: string;
+  label_date: string;
+  city_mean_c: number;
+  correlations: Correlations;
+  strata: Record<string, StrataEntry>;
+  bairros: BairroStats[];
+}
+
+export interface NightCoolingBairro {
+  afternoon_anomaly_c: number | null;
+  night_anomaly_c: number | null;
+  anomaly_drop_c: number | null;
+  afternoon_temp_c: number | null;
+  night_temp_c: number | null;
+  temp_drop_c: number | null;
+}
+
+export interface NightCooling {
+  available: boolean;
+  date?: string;
+  afternoon_hours?: string[];
+  night_hours?: string[];
+  definition?: string;
+  reason?: string;
+  by_bairro: Record<string, NightCoolingBairro>;
+}
+
+export interface LandcoverInfo {
+  available: boolean;
+  source?: string;
+  attribution?: string;
+  reference_spacing_m?: number;
+  generated_at?: string;
+  channels?: string[];
+  mapbiomas?: { status?: string | null; used?: boolean };
+  uso_solo_2019?: { available?: boolean; year?: number };
+  worldcover_2021?: { year?: number; agreement?: Record<string, number | null> };
+  ndvi?: {
+    provider?: string;
+    window?: [string, string];
+    scenes_used?: number;
+    resolution_m?: number;
+  };
+  stats?: {
+    inside_urban_fraction_mean?: number | null;
+    inside_tree_fraction_mean?: number | null;
+    inside_ndvi_mean?: number | null;
+    [key: string]: number | string | null | undefined;
+  };
+  warnings?: string[];
+  note?: string;
+}
+
+export interface CovariateManifest {
+  mode: string;
+  default: string;
+  available: boolean;
+  active_snapshots: number;
+  total_snapshots: number;
+  ridge_lambda?: number;
+  max_effect_c?: number;
+  smooth_radius_m?: number;
+  min_real_stations?: number;
+  note?: string;
+}
+
+export interface DiagnosticsContext {
+  available: boolean;
+  night_cooling?: NightCooling;
+  note?: string;
+}
+
+export interface LstValidationInfo {
+  provider?: string;
+  scene_id?: string;
+  scene_datetime_utc?: string;
+  scene_date_local?: string;
+  overpass_local_time?: string;
+  cloud_cover?: number | null;
+  valid_cell_fraction?: number | null;
+  air_snapshot_id?: string;
+  air_snapshot_label?: string;
+  air_snapshot_date?: string;
+  n_bairros?: number;
+  bairro_correlations?: Record<string, number | null>;
+  bairro_partial_elevation?: Record<string, number | null>;
+  grid_correlations?: Record<string, number | null>;
+  contrast?: Record<string, number | null>;
+  top_bottom?: {
+    hottest_air_bairros?: string[];
+    coolest_air_bairros?: string[];
+    hottest_lst_bairros?: string[];
+    coolest_lst_bairros?: string[];
+    mean_lst_anomaly_hot_air_c?: number | null;
+    mean_lst_anomaly_cool_air_c?: number | null;
+    mean_air_anomaly_hot_lst_c?: number | null;
+    mean_air_anomaly_cool_lst_c?: number | null;
+  };
+  note?: string;
+  limitations?: string[];
+  generated_at?: string;
 }
 
 export interface Snapshot {
@@ -56,6 +237,9 @@ export interface Snapshot {
   surface_url: string;
   anomaly_surface_url: string;
   stations_url: string;
+  bairros_url?: string | null;
+  diagnostics?: SnapshotDiagnostics | null;
+  covariate?: CovariateInfo | null;
 }
 
 export interface SourceInfo {
@@ -190,9 +374,12 @@ export interface Manifest {
     bands_thresholds_c: number[];
     clip: string;
     validation: string;
+    covariate_mode?: string;
   };
   elevation: ElevationInfo;
   anomaly: AnomalyInfo;
+  landcover?: LandcoverInfo;
+  covariate?: CovariateManifest;
   bands: Band[];
   snapshots: Snapshot[];
   latest_snapshot_id: string;
@@ -201,6 +388,8 @@ export interface Manifest {
     metar_provider?: string | null;
     aerodrome_bulletins?: AerodromeBulletins;
     sounding?: SoundingInfo | null;
+    diagnostics?: DiagnosticsContext;
+    lst_validation?: LstValidationInfo | null;
   };
   sources: SourceInfo[];
   build: {

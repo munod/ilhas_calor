@@ -13,7 +13,9 @@ import {
   dominantBand,
   escapeHtml,
   fmt1,
+  fmt2,
   fmtInt,
+  fmtSigned,
   formatDateLong,
   formatDateTime,
   formatDayHour,
@@ -21,8 +23,11 @@ import {
   freshnessFor,
 } from "./format";
 import { createMapController, type MapController } from "./map";
+import { overlayScale, type ThematicOverlay } from "./overlays";
 import type {
   AerodromeBulletin,
+  BairroStats,
+  BairrosDiagnostics,
   Band,
   Manifest,
   MapMode,
@@ -34,6 +39,12 @@ import type {
 interface SnapshotData {
   surface: SurfaceCollection;
   stations: StationsCollection;
+  diagnostics: BairrosDiagnostics | null;
+}
+
+interface DiagSort {
+  key: string;
+  dir: 1 | -1;
 }
 
 interface AppState {
@@ -41,7 +52,10 @@ interface AppState {
   snapshots: Snapshot[];
   index: number;
   mode: MapMode;
-  legendMode: MapMode | null;
+  legendMode: string | null;
+  overlay: ThematicOverlay;
+  diagnostics: BairrosDiagnostics | null;
+  diagSort: DiagSort;
   map: MapController;
   legendTiles: Map<number, HTMLDivElement>;
   selectedBand: number | null;
@@ -61,6 +75,18 @@ function el<T extends HTMLElement>(id: string): T {
   const node = document.getElementById(id);
   if (!node) throw new Error(`Elemento #${id} não encontrado no HTML.`);
   return node as T;
+}
+
+function fmtCorr(value: number | null | undefined): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const sign = value > 0 ? "+" : value < 0 ? "−" : "";
+  return `${sign}${fmt2(Math.abs(value))}`;
+}
+
+function fmtPct(value: number | null | undefined, digits = 0): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) return "—";
+  const scaled = value * 100;
+  return `${digits > 0 ? fmt1(scaled) : fmtInt(Math.round(scaled))}%`;
 }
 
 const dom = {
@@ -106,6 +132,22 @@ const dom = {
   legend: el<HTMLDivElement>("legend"),
   toggleStations: el<HTMLInputElement>("toggle-stations"),
   toggleBairros: el<HTMLInputElement>("toggle-bairros"),
+  overlayControl: el<HTMLDivElement>("overlay-control"),
+  overlaySelect: el<HTMLSelectElement>("overlay-select"),
+  diagnosticsCard: el<HTMLDivElement>("diagnostics-card"),
+  diagMini: el<HTMLDivElement>("diag-mini"),
+  openDiagnostics: el<HTMLButtonElement>("open-diagnostics"),
+  diagnosticsDialog: el<HTMLDialogElement>("diagnostics-dialog"),
+  closeDiagnostics: el<HTMLButtonElement>("close-diagnostics"),
+  closeDiagnosticsFooter: el<HTMLButtonElement>("close-diagnostics-footer"),
+  diagSubtitle: el<HTMLParagraphElement>("diag-subtitle"),
+  diagSummary: el<HTMLDivElement>("diag-summary"),
+  diagStrata: el<HTMLDivElement>("diag-strata"),
+  diagNight: el<HTMLParagraphElement>("diag-night"),
+  diagTable: el<HTMLTableElement>("diag-table"),
+  diagTableBody: el<HTMLTableSectionElement>("diag-table-body"),
+  diagNote: el<HTMLParagraphElement>("diag-note"),
+  diagFooterNote: el<HTMLSpanElement>("diag-footer-note"),
   contextCard: el<HTMLDivElement>("context-card"),
   modelRef: el<HTMLDivElement>("model-ref"),
   modelRefName: el<HTMLSpanElement>("model-ref-name"),
@@ -123,7 +165,10 @@ const dom = {
   aboutLapseDetail: el<HTMLParagraphElement>("about-lapse-detail"),
   aboutAnomalyDetail: el<HTMLParagraphElement>("about-anomaly-detail"),
   aboutMethodDetail: el<HTMLParagraphElement>("about-method-detail"),
+  aboutLandcoverDetail: el<HTMLParagraphElement>("about-landcover-detail"),
+  aboutCovariateDetail: el<HTMLParagraphElement>("about-covariate-detail"),
   aboutSounding: el<HTMLDivElement>("about-sounding"),
+  aboutLst: el<HTMLDivElement>("about-lst"),
   aboutTaf: el<HTMLDivElement>("about-taf"),
   warningsSection: el<HTMLElement>("warnings-section"),
   buildWarnings: el<HTMLUListElement>("build-warnings"),
@@ -381,6 +426,42 @@ function renderAboutTaf(manifest: Manifest): void {
   dom.aboutTaf.innerHTML = `<h4>TAF vigente por aeródromo (REDEMET) — previsão, não medição</h4><ul>${items.join("")}</ul>`;
 }
 
+function renderAboutLst(manifest: Manifest): void {
+  const validation = manifest.context.lst_validation;
+  if (!validation) {
+    dom.aboutLst.hidden = true;
+    dom.aboutLst.innerHTML = "";
+    return;
+  }
+  const bairroCorr = validation.bairro_correlations ?? {};
+  const gridCorr = validation.grid_correlations ?? {};
+  const tb = validation.top_bottom ?? {};
+  const sceneLabel = validation.scene_date_local ?? validation.scene_datetime_utc ?? "—";
+  const airLabel = validation.air_snapshot_label
+    ? `${validation.air_snapshot_label}${validation.air_snapshot_date ? ` de ${validation.air_snapshot_date}` : ""}`
+    : "—";
+  const validPct = fmtPct(validation.valid_cell_fraction ?? null);
+  const hotCool =
+    typeof tb.mean_lst_anomaly_hot_air_c === "number" && typeof tb.mean_lst_anomaly_cool_air_c === "number"
+      ? `Bairros mais quentes no ar: LST ${fmtSigned(tb.mean_lst_anomaly_hot_air_c)} °C vs ${fmtSigned(tb.mean_lst_anomaly_cool_air_c)} °C nos mais frios.`
+      : "";
+  dom.aboutLst.hidden = false;
+  dom.aboutLst.innerHTML = `
+    <div class="sounding-head">
+      <div>
+        <span class="kicker">Validação com LST · Landsat 8/9 (USGS / Planetary Computer)</span>
+        <div class="sounding-title">Cena de ${escapeHtml(String(sceneLabel))}${validation.overpass_local_time ? ` · passagem ~${escapeHtml(validation.overpass_local_time)} local` : ""} · ar: ${escapeHtml(airLabel)}</div>
+      </div>
+      <span class="sounding-sub">${validPct} das células válidas<br>nuvens ${validation.cloud_cover !== null && validation.cloud_cover !== undefined ? `${fmt1(validation.cloud_cover)}%` : "—"}</span>
+    </div>
+    <div class="sounding-stats">
+      <span class="sounding-stat">Correlação espacial (Spearman, bairros): <strong>${fmtCorr(bairroCorr.lst_vs_air_spearman)}</strong> · n=${fmtInt(validation.n_bairros ?? 0)}</span>
+      <span class="sounding-stat">LST × urbano: <strong>${fmtCorr(gridCorr.lst_vs_urban_spearman)}</strong> · LST × NDVI: <strong>${fmtCorr(gridCorr.lst_vs_ndvi_spearman)}</strong></span>
+    </div>
+    ${hotCool ? `<p class="sounding-note">${escapeHtml(hotCool)}</p>` : ""}
+    <p class="sounding-note">${escapeHtml(validation.note ?? "LST é temperatura de superfície, não do ar a 2 m; a comparação usa a anomalia espacial do ar do snapshot mais próximo ao horário de passagem e é uma corroboração espacial, não uma validação absoluta.")}</p>`;
+}
+
 function setupAbout(manifest: Manifest): void {
   dom.aboutGrid.textContent = `${fmtInt(manifest.interpolation.grid_spacing_m)} m`;
   dom.aboutCrs.textContent = manifest.interpolation.crs;
@@ -405,7 +486,38 @@ function setupAbout(manifest: Manifest): void {
     `Parâmetros desta geração: ${manifest.interpolation.name}, expoente p = ${manifest.interpolation.power}, ` +
     `grade de ${fmtInt(manifest.interpolation.grid_spacing_m)} m e recorte pelo limite municipal. ` +
     `Validação: ${manifest.interpolation.validation}. ${manifest.disclaimer}`;
+  const landcover = manifest.landcover;
+  if (landcover?.available) {
+    const stats = landcover.stats ?? {};
+    const ndvi = landcover.ndvi ?? {};
+    const window = Array.isArray(ndvi.window) ? ndvi.window.join(" a ") : "—";
+    const agreement = landcover.worldcover_2021?.agreement ?? {};
+    dom.aboutLandcoverDetail.textContent =
+      `Cobertura da terra: ${landcover.source ?? "—"}. Médias no município: ${fmtPct(stats.inside_urban_fraction_mean)} urbano, ` +
+      `${fmtPct(stats.inside_tree_fraction_mean)} arbóreo, NDVI ${fmt1(stats.inside_ndvi_mean ?? 0)}. ` +
+      `NDVI: ${fmtInt(ndvi.scenes_used ?? 0)} cenas Sentinel-2 L2A (${window}). ` +
+      `Conferência independente com ESA WorldCover 2021: r urbano ${fmtCorr(agreement.urban_vs_worldcover_built_r)}, ` +
+      `r arbóreo ${fmtCorr(agreement.tree_vs_worldcover_tree_r)}. ` +
+      `MapBiomas C10: ${landcover.mapbiomas?.status ?? "n/d"} (não usado).`;
+  } else {
+    dom.aboutLandcoverDetail.textContent =
+      "Cobertura da terra não disponível nesta geração (rode `uv run ilhas cobertura`); o diagnóstico por bairro e as camadas temáticas ficam desativados.";
+  }
+  const covariate = manifest.covariate;
+  const covariateMode = covariate?.mode ?? "off";
+  if (covariateMode === "off") {
+    dom.aboutCovariateDetail.textContent =
+      "Covariável na interpolação: desligada (padrão). O modelo é IDW dos resíduos após a correção altimétrica; cobertura da terra e NDVI entram apenas no diagnóstico e nas camadas temáticas.";
+  } else {
+    const labels: Record<string, string> = { urban: "cobertura urbana", ndvi: "NDVI", both: "cobertura urbana + NDVI" };
+    dom.aboutCovariateDetail.textContent =
+      `Covariável experimental ativa no modo "${covariateMode}" (${labels[covariateMode] ?? covariateMode}): ` +
+      `T(x) = α − Γ·z(x) + Σ β·f(x) + IDW(resíduos). Aplicada em ${fmtInt(covariate?.active_snapshots ?? 0)} de ` +
+      `${fmtInt(covariate?.total_snapshots ?? manifest.snapshots.length)} snapshots; nos demais, fallback para o modelo apenas com altitude. ` +
+      "O ajuste usa somente estações reais (nunca sensores demo), em buffer de 500 m, com ridge; o LOO é reajustado a cada dobra.";
+  }
   renderAboutSounding(manifest);
+  renderAboutLst(manifest);
   renderAboutTaf(manifest);
   dom.generatedAt.textContent = formatDateTime(manifest.generated_at);
 
@@ -449,6 +561,23 @@ function buildLegend(bands: Band[]): void {
     state.legendTiles.set(band.index, tile);
   }
   state.legendMode = state.mode;
+}
+
+function buildOverlayLegend(overlay: Exclude<ThematicOverlay, "none">, manifest: Manifest): void {
+  if (!state) return;
+  const scale = overlayScale(overlay, manifest);
+  dom.legend.innerHTML = "";
+  state.legendTiles.clear();
+  scale.labels.forEach((label, index) => {
+    const tile = document.createElement("div");
+    tile.className = "legend-item is-active";
+    tile.setAttribute("role", "listitem");
+    tile.dataset.band = String(index);
+    tile.innerHTML = `<span class="legend-swatch" style="background:${escapeHtml(scale.colors[index])}"></span><span>${escapeHtml(label)}</span>`;
+    dom.legend.appendChild(tile);
+    state?.legendTiles.set(index, tile);
+  });
+  state.legendMode = `overlay:${overlay}`;
 }
 
 function populateTimeMeta(manifest: Manifest, snapshots: Snapshot[]): void {
@@ -503,7 +632,7 @@ function updateTransport(): void {
   dom.playBtn.title = state.playing ? "Pausar sequência" : "Reproduzir sequência";
 }
 
-function updateUi(snapshot: Snapshot): void {
+function updateUi(snapshot: Snapshot, diagnostics: BairrosDiagnostics | null = null): void {
   if (!state) return;
   const { manifest, snapshots, index, mode } = state;
   const isLatest = index === snapshots.length - 1;
@@ -591,7 +720,12 @@ function updateUi(snapshot: Snapshot): void {
 
   const gammaUsed = snapshot.lapse_rate_c_per_km;
   const lapseText = gammaUsed > 0 ? `IDW + lapse ${fmt1(gammaUsed)} °C/km` : "IDW puro";
-  dom.methodLine.textContent = `${lapseText} · grade ${fmtInt(manifest.interpolation.grid_spacing_m)} m · ${manifest.interpolation.crs}`;
+  const covariate = snapshot.covariate;
+  const covariateText =
+    covariate?.active && covariate.terms.length
+      ? ` + covariável (${covariate.terms.map((term) => term.label).join(", ")})`
+      : "";
+  dom.methodLine.textContent = `${lapseText}${covariateText} · grade ${fmtInt(manifest.interpolation.grid_spacing_m)} m · ${manifest.interpolation.crs}`;
 
   const showModel =
     !anomalyMode && snapshot.model_reference_c !== null && snapshot.model_reference_c !== undefined;
@@ -614,12 +748,147 @@ function updateUi(snapshot: Snapshot): void {
   dom.contextCard.hidden = contextCount === 0;
   dom.contextCard.classList.toggle("is-single", contextCount === 1);
 
-  if (state.legendMode !== mode || state.legendTiles.size !== bands.length) {
-    buildLegend(bands);
+  const overlayAvailable = manifest.landcover?.available !== false;
+  const overlayOn =
+    overlayAvailable && diagnostics !== null && state.overlay !== "none";
+  dom.overlayControl.hidden = !overlayAvailable;
+  dom.overlaySelect.value = overlayAvailable ? state.overlay : "none";
+  if (overlayOn) {
+    const overlay = state.overlay as Exclude<ThematicOverlay, "none">;
+    const scale = overlayScale(overlay, manifest);
+    dom.legendHeading.textContent = scale.title;
+    dom.legendUnit.textContent = scale.unit;
+    dom.legend.setAttribute("aria-label", `Legenda de ${scale.title}`);
+    if (state.legendMode !== `overlay:${overlay}`) buildOverlayLegend(overlay, manifest);
+  } else {
+    if (state.legendMode !== mode || state.legendTiles.size !== bands.length) {
+      buildLegend(bands);
+    }
+    updateLegendForSnapshot(snapshot, bands, mode);
   }
-  updateLegendForSnapshot(snapshot, bands, mode);
+
+  const showDiagnostics = Boolean(overlayAvailable && diagnostics);
+  dom.diagnosticsCard.hidden = !showDiagnostics;
+  if (diagnostics && showDiagnostics) {
+    const correlations = diagnostics.correlations;
+    dom.diagMini.innerHTML = `
+      <span class="diag-chip"><span>r urbano</span><strong>${fmtCorr(correlations.pearson.urban)}</strong></span>
+      <span class="diag-chip"><span>r arbóreo</span><strong>${fmtCorr(correlations.pearson.tree)}</strong></span>
+      <span class="diag-chip"><span>r NDVI</span><strong>${fmtCorr(correlations.pearson.ndvi)}</strong></span>`;
+  }
+  if (dom.diagnosticsDialog.open) renderDiagnosticsDialog();
   updateAboutWarnings(snapshot, manifest);
   updateTransport();
+}
+
+function sortedBairros(diagnostics: BairrosDiagnostics): BairroStats[] {
+  if (!state) return [...diagnostics.bairros];
+  const { key, dir } = state.diagSort;
+  const night = state.manifest.context.diagnostics?.night_cooling?.by_bairro ?? {};
+  const valueFor = (bairro: BairroStats): number | string => {
+    if (key === "name") return bairro.name;
+    if (key === "night") {
+      const value = night[bairro.name]?.anomaly_drop_c;
+      return value === null || value === undefined ? Number.NEGATIVE_INFINITY : value;
+    }
+    const value = bairro[key as keyof BairroStats];
+    return typeof value === "number" && Number.isFinite(value) ? value : Number.NEGATIVE_INFINITY;
+  };
+  return [...diagnostics.bairros].sort((a, b) => {
+    const va = valueFor(a);
+    const vb = valueFor(b);
+    if (typeof va === "string" || typeof vb === "string") {
+      return String(va).localeCompare(String(vb), "pt-BR") * dir;
+    }
+    return (va - vb) * dir;
+  });
+}
+
+function renderDiagnosticsDialog(): void {
+  if (!state) return;
+  const diagnostics = state.diagnostics;
+  const snapshot = state.snapshots[state.index];
+  const manifest = state.manifest;
+  if (!diagnostics || !snapshot) {
+    dom.diagSubtitle.textContent = "Sem diagnóstico para este horário.";
+    dom.diagSummary.innerHTML = "";
+    dom.diagStrata.innerHTML = "";
+    dom.diagTableBody.innerHTML = "";
+    dom.diagNight.textContent = "";
+    return;
+  }
+  const correlations = diagnostics.correlations;
+  const partial = correlations.partial_controlling_elevation;
+  dom.diagSubtitle.textContent =
+    `${snapshot.label_date} ${snapshot.label_time} · anomalia em relação à média da cidade (${fmt1(diagnostics.city_mean_c)} °C) · ` +
+    `${fmtInt(correlations.n_bairros)} bairros com área ≥ ${fmt1(correlations.min_area_km2)} km²`;
+  const cards: Array<[string, string, string, string]> = [
+    ["r urbano × anomalia", fmtCorr(correlations.pearson.urban), `parcial (altitude): ${fmtCorr(partial.urban)}`, "Coeficiente de Pearson entre a fração urbana e a anomalia média dos bairros."],
+    ["r arbóreo × anomalia", fmtCorr(correlations.pearson.tree), `parcial (altitude): ${fmtCorr(partial.tree)}`, "Cobertura arbórea/arbustiva do Uso do Solo 2019."],
+    ["r NDVI × anomalia", fmtCorr(correlations.pearson.ndvi), `parcial (altitude): ${fmtCorr(partial.ndvi)}`, "NDVI mediano Sentinel-2 L2A (12 meses, 20 m)."],
+    ["r altitude × anomalia", fmtCorr(correlations.pearson.elevation), "correlação bruta", "Altitude média dos bairros; a correção altimétrica já atua antes do IDW."],
+  ];
+  dom.diagSummary.innerHTML = cards
+    .map(
+      ([label, value, sub, title]) => `
+        <article class="diag-stat" title="${escapeHtml(title)}">
+          <span class="kicker">${escapeHtml(label)}</span>
+          <strong>${escapeHtml(value)}</strong>
+          <span class="diag-stat-sub">${escapeHtml(sub)}</span>
+        </article>`,
+    )
+    .join("");
+
+  const strataOrder = ["high_urban", "low_urban", "high_tree", "low_tree"];
+  const strata = strataOrder
+    .map((key) => [key, diagnostics.strata[key]] as const)
+    .filter(([, entry]) => entry);
+  dom.diagStrata.innerHTML = strata
+    .map(
+      ([key, entry]) => `
+        <div class="diag-strata-row">
+          <span class="diag-strata-label">${key.startsWith("high") ? "▲" : "▼"} ${escapeHtml(entry.label)}</span>
+          <span>${escapeHtml(entry.mean_anomaly_c === null ? "—" : `${fmtSigned(entry.mean_anomaly_c)} °C`)}</span>
+          <span class="diag-strata-sub">${fmtInt(Math.round(entry.area_km2))} km² · ${entry.mean_temp_c === null ? "—" : `${fmt1(entry.mean_temp_c)} °C`}</span>
+        </div>`,
+    )
+    .join("");
+  const night = manifest.context.diagnostics?.night_cooling;
+  dom.diagNight.textContent = night?.available
+    ? `Resfriamento relativo (${night.date}): tarde ${night.afternoon_hours?.join(", ")} × noite ${night.night_hours?.join(", ")}. ` +
+      "Coluna Tarde−noite = anomalia média da tarde − anomalia média da noite; positivo indica que o bairro perde mais anomalia à noite."
+    : `Resfriamento relativo: ${night?.reason ?? "ainda não há snapshots da tarde e da noite no mesmo dia."}`;
+
+  const rows = sortedBairros(diagnostics);
+  const nightByBairro = night?.by_bairro ?? {};
+  const pctCell = (value: number | null | undefined): string =>
+    typeof value === "number" && Number.isFinite(value) ? `${fmtInt(Math.round(value * 100))}%` : "—";
+  dom.diagTableBody.innerHTML = rows
+    .map((bairro) => {
+      const drop = nightByBairro[bairro.name]?.anomaly_drop_c;
+      const region = bairro.region ? `<span class="diag-region">${escapeHtml(bairro.region)}</span>` : "";
+      return `<tr>
+        <td><strong>${escapeHtml(bairro.name)}</strong>${region}</td>
+        <td class="num">${bairro.mean_anomaly_c === null ? "—" : `${fmtSigned(bairro.mean_anomaly_c)} °C`}</td>
+        <td class="num">${bairro.mean_temp_c === null ? "—" : `${fmt1(bairro.mean_temp_c)} °C`}</td>
+        <td class="num">${pctCell(bairro.urban_fraction)}</td>
+        <td class="num">${pctCell(bairro.tree_fraction)}</td>
+        <td class="num">${typeof bairro.ndvi_mean === "number" ? fmt1(bairro.ndvi_mean) : "—"}</td>
+        <td class="num">${bairro.mean_elevation_m === null ? "—" : `${fmtInt(Math.round(bairro.mean_elevation_m))} m`}</td>
+        <td class="num">${typeof drop === "number" ? `${fmtSigned(drop)} °C` : "—"}</td>
+      </tr>`;
+    })
+    .join("");
+  dom.diagNote.textContent =
+    `${correlations.note} Cobertura: Uso do Solo 2019 (data.rio/IPP); NDVI: Sentinel-2 L2A (12 meses, 20 m). ` +
+    "A coluna Tarde−noite só aparece quando o dia tem snapshots entre 15–17 h e 20–23 h.";
+  const sortedHeader = dom.diagTable.querySelectorAll<HTMLTableCellElement>("th[data-sort]");
+  sortedHeader.forEach((th) => {
+    const active = th.dataset.sort === state?.diagSort.key;
+    th.classList.toggle("is-sorted", active);
+    th.dataset.dir = active && state?.diagSort.dir === 1 ? "asc" : "desc";
+    th.setAttribute("aria-sort", active ? (state?.diagSort.dir === 1 ? "ascending" : "descending") : "none");
+  });
 }
 
 function stopPlayback(): void {
@@ -682,6 +951,7 @@ async function selectSnapshot(
     const data = await loadSnapshotData(snapshot, mode);
     if (seq !== state.requestSeq) return false;
     state.index = index;
+    state.diagnostics = data.diagnostics;
     state.map.applySnapshot(
       data.surface,
       data.stations,
@@ -690,7 +960,8 @@ async function selectSnapshot(
       state.manifest.anomaly.bands,
       snapshot.city_mean_c,
     );
-    updateUi(snapshot);
+    state.map.setOverlay(state.overlay, data.diagnostics);
+    updateUi(snapshot, data.diagnostics);
     return true;
   } catch (error) {
     if (seq !== state.requestSeq) return false;
@@ -761,6 +1032,18 @@ function closeAbout(): void {
   else dom.dialog.removeAttribute("open");
 }
 
+function openDiagnostics(): void {
+  if (!state) return;
+  renderDiagnosticsDialog();
+  if (typeof dom.diagnosticsDialog.showModal === "function") dom.diagnosticsDialog.showModal();
+  else dom.diagnosticsDialog.setAttribute("open", "");
+}
+
+function closeDiagnostics(): void {
+  if (dom.diagnosticsDialog.open) dom.diagnosticsDialog.close();
+  else dom.diagnosticsDialog.removeAttribute("open");
+}
+
 function bindUi(): void {
   dom.prevBtn.addEventListener("click", () => stepSnapshot(-1));
   dom.nextBtn.addEventListener("click", () => stepSnapshot(1));
@@ -799,6 +1082,31 @@ function bindUi(): void {
   dom.toggleBairros.addEventListener("change", () => {
     state?.map.setBairrosVisible(dom.toggleBairros.checked);
   });
+  dom.overlaySelect.addEventListener("change", () => {
+    if (!state) return;
+    const value = dom.overlaySelect.value as ThematicOverlay;
+    state.overlay = value;
+    state.map.setOverlay(state.overlay, state.diagnostics);
+    updateUi(state.snapshots[state.index], state.diagnostics);
+  });
+  dom.openDiagnostics.addEventListener("click", openDiagnostics);
+  dom.closeDiagnostics.addEventListener("click", closeDiagnostics);
+  dom.closeDiagnosticsFooter.addEventListener("click", closeDiagnostics);
+  dom.diagnosticsDialog.addEventListener("click", (event) => {
+    if (event.target === dom.diagnosticsDialog) closeDiagnostics();
+  });
+  dom.diagTable.querySelectorAll<HTMLTableCellElement>("th[data-sort]").forEach((th) => {
+    th.addEventListener("click", () => {
+      if (!state) return;
+      const key = th.dataset.sort ?? "mean_anomaly_c";
+      if (state.diagSort.key === key) {
+        state.diagSort.dir = state.diagSort.dir === 1 ? -1 : 1;
+      } else {
+        state.diagSort = { key, dir: key === "name" ? 1 : -1 };
+      }
+      renderDiagnosticsDialog();
+    });
+  });
 
   document.querySelectorAll<HTMLElement>("[data-open-about]").forEach((button) => {
     button.addEventListener("click", openAbout);
@@ -811,7 +1119,7 @@ function bindUi(): void {
   dom.fatalRetry.addEventListener("click", () => window.location.reload());
 
   document.addEventListener("keydown", (event) => {
-    if (!state || dom.dialog.open) return;
+    if (!state || dom.dialog.open || dom.diagnosticsDialog.open) return;
     const target = event.target as HTMLElement | null;
     if (target?.closest("input, button, a, textarea, select, [contenteditable='true']")) return;
     if (event.key === "ArrowLeft") {
@@ -828,12 +1136,20 @@ function bindUi(): void {
 }
 
 async function refreshManifestIfChanged(): Promise<void> {
-  if (!state || manifestCheckBusy || state.loading || state.playing || dom.dialog.open) return;
+  if (
+    !state ||
+    manifestCheckBusy ||
+    state.loading ||
+    state.playing ||
+    dom.dialog.open ||
+    dom.diagnosticsDialog.open
+  )
+    return;
   manifestCheckBusy = true;
   try {
     const fresh = await getManifest();
     if (!state || fresh.generated_at === state.manifest.generated_at) return;
-    if (state.loading || state.playing || dom.dialog.open) return;
+    if (state.loading || state.playing || dom.dialog.open || dom.diagnosticsDialog.open) return;
     const wasLatest = state.index === state.snapshots.length - 1;
     const currentId = state.snapshots[state.index]?.id;
     let targetIndex = wasLatest ? fresh.snapshots.length - 1 : fresh.snapshots.findIndex((item) => item.id === currentId);
@@ -841,13 +1157,15 @@ async function refreshManifestIfChanged(): Promise<void> {
     const targetSnapshot = fresh.snapshots[targetIndex];
     const mode = state.mode;
     const data = await getSnapshotData(targetSnapshot, mode);
-    if (!state || state.loading || state.playing || dom.dialog.open) return;
+    if (!state || state.loading || state.playing || dom.dialog.open || dom.diagnosticsDialog.open) return;
     state.manifest = fresh;
     state.snapshots = fresh.snapshots;
     state.dataCache.clear();
     state.dataCache.set(cacheKey(targetSnapshot, mode), data);
     state.legendMode = null;
     state.index = targetIndex;
+    state.diagnostics = data.diagnostics;
+    if (fresh.landcover?.available === false) state.overlay = "none";
     setupAbout(fresh);
     populateTimeMeta(fresh, fresh.snapshots);
     state.map.applySnapshot(
@@ -858,7 +1176,8 @@ async function refreshManifestIfChanged(): Promise<void> {
       fresh.anomaly.bands,
       targetSnapshot.city_mean_c,
     );
-    updateUi(targetSnapshot);
+    state.map.setOverlay(state.overlay, data.diagnostics);
+    updateUi(targetSnapshot, data.diagnostics);
     showToast(wasLatest ? "Novos dados disponíveis: mapa atualizado." : "Novo manifesto disponível; seu horário foi mantido.");
   } catch (error) {
     console.warn("Não foi possível verificar um novo manifesto:", error);
@@ -927,6 +1246,9 @@ async function boot(): Promise<void> {
       index: latestIndex,
       mode: "absolute",
       legendMode: null,
+      overlay: "none",
+      diagnostics: null,
+      diagSort: { key: "mean_anomaly_c", dir: -1 },
       map,
       legendTiles: new Map(),
       selectedBand: null,

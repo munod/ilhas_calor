@@ -198,6 +198,17 @@
               </label>
             </section>
 
+            <div class="overlay-control" id="overlay-control" hidden>
+              <label class="kicker" for="overlay-select">Camada temática</label>
+              <select id="overlay-select" class="overlay-select" aria-label="Camada temática de cobertura da terra">
+                <option value="none">Nenhuma (superfície IDW)</option>
+                <option value="bairro-anomaly">Anomalia por bairro</option>
+                <option value="urban">Cobertura urbana</option>
+                <option value="tree">Arborização</option>
+                <option value="ndvi">NDVI</option>
+              </select>
+            </div>
+
             <div class="context-card" id="context-card" hidden>
               <div class="context-row" id="model-ref" hidden title="Referência do modelo Open-Meteo para o Centro. Não entra no IDW.">
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13.5c2.2-4.5 5-6.8 8.4-6.8 2.3 0 4.1.8 5.6 2.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><circle cx="14.5" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M3 16.5h14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity=".5" /></svg>
@@ -215,9 +226,20 @@
               </div>
             </div>
 
+            <div class="diagnostics-card" id="diagnostics-card" hidden>
+              <div class="diag-head">
+                <h2 class="kicker">Diagnóstico por bairro</h2>
+                <button class="text-btn" id="open-diagnostics" type="button" title="Abrir correlações, ranking e resfriamento noturno">
+                  Ver ranking
+                  <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M11 5.5l4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                </button>
+              </div>
+              <div class="diag-mini" id="diag-mini"></div>
+            </div>
+
             <footer class="panel-footer">
               <p class="method-line" id="method-line">IDW + lapse 6,5 °C/km · grade de 250 m · EPSG:31983</p>
-              <p class="source-line">Alerta Rio · METAR · INMET · Open-Meteo · SRTM · data.rio</p>
+              <p class="source-line">Alerta Rio · METAR · INMET · Open-Meteo · SRTM · data.rio/IPP · ESA · Copernicus</p>
               <button class="text-btn" type="button" data-open-about>
                 Ver fontes, método e limitações
                 <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M11 5.5l4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
@@ -255,19 +277,25 @@
             <p id="about-lapse-detail">—</p>
             <p id="about-anomaly-detail">—</p>
             <p id="about-method-detail">—</p>
+            <p id="about-landcover-detail">—</p>
+            <p id="about-covariate-detail">—</p>
             <div id="about-sounding" class="sounding-card" hidden></div>
+            <div id="about-lst" class="sounding-card" hidden></div>
           </section>
           <section>
             <h3>O que o mapa mostra — e o que não mostra</h3>
             <ul class="plain-list">
               <li>É <strong>temperatura do ar</strong> estimada a partir de estações pontuais, não temperatura de superfície por satélite.</li>
-              <li>A correção altimétrica com Γ de 6,5 °C/km aproxima o contorno dos maciços (Tijuca, Pedra Branca, Gericinó) do relevo real, mas não modela brisa, sombra ou uso do solo.</li>
+              <li>A correção altimétrica com Γ de 6,5 °C/km aproxima o contorno dos maciços (Tijuca, Pedra Branca, Gericinó) do relevo real, mas não modela brisa ou sombra. O uso do solo entra no diagnóstico por bairro e, opcionalmente, no modo experimental de covariável.</li>
               <li>O modo <strong>Anomalia</strong> mostra o desvio em relação à média da área do município; a média das anomalias na cidade é zero por construção.</li>
               <li>Onde a distância até a estação mais próxima é grande, a estimativa é menos confiável; a cobertura máxima aparece no painel.</li>
               <li>O erro LOO é calculado apenas nas estações reais do município; estações de borda e sensores de demonstração ajudam na previsão, mas não entram nas métricas.</li>
               <li>Aeródromos (METAR/SPECI) têm temperatura inteira (±1 °C) e sítio costeiro/aeroportuário; o LOO é indicativo, sobretudo com poucos pontos.</li>
               <li>A máxima/mínima prevista exibida para aeródromos vem do <strong>TAF</strong> (REDEMET): é previsão, não medição. Umidade de METAR calculada por T/Td é estimada.</li>
               <li>A <strong>sondagem TEMP do Galeão</strong> (00Z/12Z) é usada como diagnóstico do gradiente e de inversões; o modo de lapse <code>sounding</code> é experimental e só vale por 12 h após o lançamento.</li>
+              <li>O <strong>diagnóstico por bairro</strong> cruza a anomalia térmica com cobertura urbana, arborização (Uso do Solo 2019, data.rio/IPP) e NDVI (Sentinel-2 L2A). As correlações descrevem o padrão espacial entre bairros, sem teste de significância.</li>
+              <li>A <strong>covariável na interpolação</strong> (cobertura urbana e/ou NDVI) é experimental e desligada por padrão. Ela só é aplicada quando há estações reais suficientes e o sinal físico é coerente; o LOO é reajustado a cada dobra e, muitas vezes, piora em relação ao modelo apenas com altitude — por isso não é o padrão.</li>
+              <li>A <strong>validação com LST do Landsat</strong> compara o padrão espacial da temperatura de superfície com a anomalia do ar e com a cobertura da terra. LST não é temperatura do ar a 2 m; serve como corroboração espacial, não como validação absoluta.</li>
             </ul>
           </section>
           <section>
@@ -294,6 +322,51 @@ iraja-01,Irajá,-22.8340,-43.3233,2026-12-27T16:00:00-03:00,33.8,62</code></pre>
         <div class="dialog-footer">
           <span>Gerado em <span id="generated-at">—</span></span>
           <button class="primary-btn" id="close-about-footer" type="button">Fechar</button>
+        </div>
+      </dialog>
+
+      <dialog id="diagnostics-dialog" class="about-dialog diagnostics-dialog" aria-labelledby="diagnostics-title">
+        <div class="dialog-head">
+          <div>
+            <span class="kicker">Cobertura da terra × calor</span>
+            <h2 id="diagnostics-title">Diagnóstico por bairro</h2>
+          </div>
+          <button class="icon-btn" id="close-diagnostics" type="button" aria-label="Fechar diagnóstico por bairro">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+          </button>
+        </div>
+        <div class="dialog-body">
+          <section>
+            <p id="diag-subtitle" class="diag-subtitle">—</p>
+            <div id="diag-summary" class="diag-summary"></div>
+            <div id="diag-strata" class="diag-strata"></div>
+            <p id="diag-night" class="small-note"></p>
+          </section>
+          <section>
+            <h3>Ranking por bairro</h3>
+            <div class="diag-table-wrap">
+              <table class="diag-table" id="diag-table">
+                <thead>
+                  <tr>
+                    <th data-sort="name" scope="col">Bairro</th>
+                    <th data-sort="mean_anomaly_c" scope="col">Anomalia</th>
+                    <th data-sort="mean_temp_c" scope="col">Temp.</th>
+                    <th data-sort="urban_fraction" scope="col">Urbano</th>
+                    <th data-sort="tree_fraction" scope="col">Arbóreo</th>
+                    <th data-sort="ndvi_mean" scope="col">NDVI</th>
+                    <th data-sort="mean_elevation_m" scope="col">Altitude</th>
+                    <th data-sort="night" scope="col" title="Anomalia da tarde (15–17 h) menos a da noite (20–23 h); positivo = perde mais anomalia à noite">Tarde−noite</th>
+                  </tr>
+                </thead>
+                <tbody id="diag-table-body"></tbody>
+              </table>
+            </div>
+            <p class="small-note" id="diag-note"></p>
+          </section>
+        </div>
+        <div class="dialog-footer">
+          <span id="diag-footer-note">Médias de células de 250 m · dados descritivos</span>
+          <button class="primary-btn" id="close-diagnostics-footer" type="button">Fechar</button>
         </div>
       </dialog>
 

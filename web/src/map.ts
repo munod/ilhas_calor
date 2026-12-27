@@ -12,7 +12,8 @@ import {
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { getBairros, type StationsCollection, type SurfaceCollection } from "./api";
 import { bandForTemperature, escapeHtml, fmt1, fmtInt, fmtSigned, formatDayHour, formatHour } from "./format";
-import type { Band, Manifest, MapMode, StationProperties } from "./types";
+import { overlayScale, overlayValueLabel, type ThematicOverlay } from "./overlays";
+import type { BairrosDiagnostics, BairroStats, Band, Manifest, MapMode, StationProperties } from "./types";
 
 const CARTO_DARK_STYLE_URL = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
 const FALLBACK_GLYPHS_URL = "https://tiles.basemaps.cartocdn.com/v/20261118-01/fonts/{fontstack}/{range}.pbf";
@@ -42,6 +43,7 @@ export interface MapController {
   ) => void;
   setStationsVisible: (visible: boolean) => void;
   setBairrosVisible: (visible: boolean) => void;
+  setOverlay: (overlay: ThematicOverlay, diagnostics: BairrosDiagnostics | null) => void;
   fitToMunicipality: (animate?: boolean) => void;
   destroy: () => void;
 }
@@ -147,6 +149,17 @@ export async function createMapController(
   map.addSource("surface", { type: "geojson", data: EMPTY_FC as never, promoteId: "band" });
   map.addSource("municipio", { type: "geojson", data: EMPTY_FC as never });
   map.addSource("stations", { type: "geojson", data: EMPTY_FC as never });
+
+  map.addLayer({
+    id: "bairros-fill",
+    type: "fill",
+    source: "bairros",
+    layout: { visibility: "none" },
+    paint: {
+      "fill-color": "#475569" as never,
+      "fill-opacity": 0.82,
+    },
+  } as unknown as AddLayerObject);
 
   map.addLayer({
     id: "bairros-line",
@@ -274,7 +287,10 @@ export async function createMapController(
 
   void Promise.all([
     getBairros()
-      .then((data) => (map.getSource("bairros") as GeoJSONSource | undefined)?.setData(data as never))
+      .then((data) => {
+        baseBairros = data;
+        refreshBairroSource();
+      })
       .catch(() => undefined),
     fetch("/api/municipio.geojson")
       .then((response) => (response.ok ? response.json() : null))
@@ -297,6 +313,45 @@ export async function createMapController(
   let activeMode: MapMode = "absolute";
   let activeBands: Band[] = absoluteBands;
   let cityMeanC = 0; // sobrescrito no primeiro applySnapshot
+  let baseBairros: Awaited<ReturnType<typeof getBairros>> | null = null;
+  let diagnostics: BairrosDiagnostics | null = null;
+  let overlay: ThematicOverlay = "none";
+  let bairrosVisible = false;
+
+  function overlayActive(): boolean {
+    return overlay !== "none" && diagnostics !== null;
+  }
+
+  function overlayColorExpressionFor(): unknown {
+    if (overlay === "none") return "#475569";
+    const scale = overlayScale(overlay, manifest);
+    const step: unknown[] = ["step", ["get", "overlay_value"], scale.colors[0]];
+    for (let index = 1; index < scale.colors.length; index += 1) {
+      step.push(scale.thresholds[index - 1], scale.colors[index]);
+    }
+    return ["case", ["boolean", ["get", "overlay_missing"], true], "#475569", step];
+  }
+
+  function refreshBairroSource(): void {
+    const source = map.getSource("bairros") as GeoJSONSource | undefined;
+    if (!baseBairros || !source) return;
+    const statsByName = new Map<string, BairroStats>();
+    if (diagnostics) {
+      for (const bairro of diagnostics.bairros) statsByName.set(bairro.name, bairro);
+    }
+    const scale = overlay !== "none" ? overlayScale(overlay, manifest) : null;
+    const features = baseBairros.features.map((feature) => {
+      const name = String((feature.properties as { nome?: string } | null)?.nome ?? "");
+      const stats = statsByName.get(name);
+      const raw = scale && stats ? stats[scale.field] : null;
+      const value = typeof raw === "number" && Number.isFinite(raw) ? raw : null;
+      return {
+        ...feature,
+        properties: { ...feature.properties, overlay_value: value, overlay_missing: value === null },
+      };
+    });
+    source.setData({ ...baseBairros, features } as never);
+  }
 
   function clearBandSelection(): void {
     if (selectedBand === null) return;
@@ -395,6 +450,48 @@ export async function createMapController(
       </div>`;
   }
 
+  function bairroPopupHtml(name: string, stats: BairroStats | null): string {
+    const scale = overlay !== "none" ? overlayScale(overlay, manifest) : null;
+    const title = scale?.title ?? "Diagnóstico por bairro";
+    const color = scale ? scale.colors[Math.min(scale.colors.length - 1, 3)] : "#94a3b8";
+    if (!stats) {
+      return `
+        <div class="popup-card">
+          <div class="popup-head">
+            <span class="popup-swatch" style="background:${escapeHtml(color)}"></span>
+            <div><span class="popup-kicker">Diagnóstico por bairro</span><strong class="popup-title">${escapeHtml(name || "Bairro")}</strong></div>
+          </div>
+          <p class="popup-note">Sem estatísticas para este bairro neste horário.</p>
+        </div>`;
+    }
+    const overlayValue = scale ? overlayValueLabel(scale.id, stats[scale.field] as number | null) : "—";
+    const anomaly =
+      typeof stats.mean_anomaly_c === "number" ? `${fmtSigned(stats.mean_anomaly_c)}<span>°C</span>` : "—";
+    const pct = (value: number | null | undefined): string =>
+      typeof value === "number" && Number.isFinite(value) ? `${fmtInt(Math.round(value * 100))}%` : "—";
+    return `
+      <div class="popup-card">
+        <div class="popup-head">
+          <span class="popup-swatch" style="background:${escapeHtml(color)}"></span>
+          <div>
+            <span class="popup-kicker">Diagnóstico por bairro · ${escapeHtml(title)}</span>
+            <strong class="popup-title">${escapeHtml(stats.name)}</strong>
+          </div>
+        </div>
+        <div class="popup-temp popup-temp--anomaly">${anomaly}</div>
+        <p class="popup-alt">anomalia média em relação à cidade</p>
+        <dl class="popup-meta">
+          <div><dt>${escapeHtml(scale?.title ?? "Camada")}</dt><dd>${escapeHtml(overlayValue)}</dd></div>
+          <div><dt>Temp. média</dt><dd>${typeof stats.mean_temp_c === "number" ? `${fmt1(stats.mean_temp_c)} °C` : "—"}</dd></div>
+          <div><dt>Urbano</dt><dd>${pct(stats.urban_fraction)}</dd></div>
+          <div><dt>Arborização</dt><dd>${pct(stats.tree_fraction)}</dd></div>
+          <div><dt>NDVI</dt><dd>${typeof stats.ndvi_mean === "number" ? fmt1(stats.ndvi_mean) : "—"}</dd></div>
+          <div><dt>Altitude</dt><dd>${typeof stats.mean_elevation_m === "number" ? `${fmtInt(Math.round(stats.mean_elevation_m))} m` : "—"}</dd></div>
+        </dl>
+        <p class="popup-note">Média das células de 250 m no bairro (${fmt1(stats.area_km2)} km²). Cobertura: Uso do Solo 2019 (data.rio/IPP); NDVI: Sentinel-2 L2A.</p>
+      </div>`;
+  }
+
   function bandPopupHtml(label: string, color: string, areaKm2: number): string {
     const percent = totalSurfaceArea > 0 ? (areaKm2 / totalSurfaceArea) * 100 : 0;
     const anomalyMode = activeMode === "anomaly";
@@ -429,6 +526,21 @@ export async function createMapController(
         .addTo(map);
       return;
     }
+    if (overlayActive()) {
+      const bairroHits = map.queryRenderedFeatures(event.point, { layers: ["bairros-fill"] });
+      if (bairroHits.length > 0) {
+        const feature = bairroHits[0];
+        const props = (feature.properties ?? {}) as { nome?: string; overlay_value?: number | null };
+        const name = String(props.nome ?? "");
+        const stats = diagnostics?.bairros.find((item) => item.name === name) ?? null;
+        closePopup();
+        clearBandSelection();
+        popup.setLngLat(event.lngLat).setHTML(bairroPopupHtml(name, stats)).addTo(map);
+        return;
+      }
+      closePopup();
+      return;
+    }
     const bandHits = map.queryRenderedFeatures(event.point, { layers: ["surface-fill"] });
     if (bandHits.length > 0) {
       const feature = bandHits[0];
@@ -455,7 +567,7 @@ export async function createMapController(
     closePopup();
   });
 
-  for (const layer of ["surface-fill", ...stationClickLayers]) {
+  for (const layer of ["surface-fill", "bairros-fill", ...stationClickLayers]) {
     map.on("mouseenter", layer, () => {
       map.getCanvas().style.cursor = "pointer";
     });
@@ -575,7 +687,24 @@ export async function createMapController(
   }
 
   function setBairrosVisible(visible: boolean): void {
-    setLayerVisibility("bairros-line", visible);
+    bairrosVisible = visible;
+    setLayerVisibility("bairros-line", visible || overlayActive());
+  }
+
+  function setOverlay(nextOverlay: ThematicOverlay, nextDiagnostics: BairrosDiagnostics | null): void {
+    overlay = nextOverlay;
+    diagnostics = nextDiagnostics;
+    refreshBairroSource();
+    const active = overlayActive();
+    closePopup();
+    clearBandSelection();
+    setLayerVisibility("surface-fill", !active);
+    setLayerVisibility("surface-outline", !active);
+    setLayerVisibility("bairros-fill", active);
+    setLayerVisibility("bairros-line", active || bairrosVisible);
+    if (active) {
+      map.setPaintProperty("bairros-fill", "fill-color", overlayColorExpressionFor() as never);
+    }
   }
 
   fitToMunicipality(false);
@@ -585,6 +714,7 @@ export async function createMapController(
     applySnapshot,
     setStationsVisible,
     setBairrosVisible,
+    setOverlay,
     fitToMunicipality,
     destroy: () => {
       window.removeEventListener("resize", onWindowResize);

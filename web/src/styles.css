@@ -264,7 +264,7 @@ a:focus-visible {
 
 .panel-inner {
   height: 100%;
-  padding: 22px 24px 16px;
+  padding: 18px 24px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
@@ -287,7 +287,7 @@ a:focus-visible {
 }
 
 .panel-brand {
-  margin-bottom: 12px;
+  margin-bottom: 10px;
 }
 
 .brand-mark {
@@ -377,7 +377,7 @@ a:focus-visible {
 /* ---------- Cartão de horário ---------- */
 
 .time-card {
-  padding: 13px 14px 11px;
+  padding: 11px 14px 9px;
   border: 1px solid var(--hairline);
   border-radius: 18px;
   background:
@@ -442,7 +442,7 @@ a:focus-visible {
   align-items: center;
   column-gap: 12px;
   row-gap: 6px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
 .time-display {
@@ -704,7 +704,7 @@ a:focus-visible {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 7px;
-  margin-top: 8px;
+  margin-top: 6px;
 }
 
 .stat-card {
@@ -773,7 +773,7 @@ a:focus-visible {
 /* ---------- Legenda ---------- */
 
 .legend-section {
-  margin-top: 12px;
+  margin-top: 10px;
 }
 
 .unit {
@@ -787,8 +787,8 @@ a:focus-visible {
 .legend-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 5px;
-  margin-top: 8px;
+  gap: 4px;
+  margin-top: 6px;
 }
 
 .legend-item {
@@ -796,7 +796,7 @@ a:focus-visible {
   align-items: center;
   gap: 7px;
   min-width: 0;
-  padding: 6px 8px;
+  padding: 5px 8px;
   border: 1px solid transparent;
   border-radius: 10px;
   background: rgba(255, 255, 255, 0.03);
@@ -1966,6 +1966,285 @@ a:focus-visible {
 }
 
 /* ---------- Responsivo ---------- */
+
+/* ---------- Cobertura da terra e diagnóstico por bairro ---------- */
+
+.overlay-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 6px 8px 6px 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 13px;
+  background: var(--surface);
+}
+
+.overlay-control[hidden] {
+  display: none;
+}
+
+.overlay-control .kicker {
+  flex-shrink: 0;
+  color: #8edfd4;
+  font-size: 8.5px;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+}
+
+.overlay-select {
+  flex: 1;
+  min-width: 0;
+  padding: 6px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: rgba(5, 11, 20, 0.55);
+  color: #e6eef8;
+  font-family: var(--font-sans);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.overlay-select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.diagnostics-card {
+  margin-top: 4px;
+  padding: 7px 10px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 14px;
+  background: rgba(94, 234, 212, 0.035);
+}
+
+.diagnostics-card[hidden] {
+  display: none;
+}
+
+.diag-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.diag-head .kicker {
+  color: #8edfd4;
+}
+
+.diag-head .text-btn {
+  font-size: 9.5px;
+  line-height: 1.1;
+}
+
+.diag-mini {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 5px;
+}
+
+.diag-chip {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 64px;
+  padding: 5px 8px;
+  border: 1px solid var(--hairline);
+  border-radius: 9px;
+  background: rgba(255, 255, 255, 0.035);
+}
+
+.diag-chip span {
+  color: var(--faint);
+  font-size: 8px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+
+.diag-chip strong {
+  color: #f2f7fc;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.diagnostics-card .text-btn {
+  font-size: 10.5px;
+}
+
+.diagnostics-dialog {
+  width: min(900px, calc(100vw - 28px));
+}
+
+.diag-subtitle {
+  margin: 0 0 10px !important;
+  color: #b9c8d9 !important;
+  font-size: 12px !important;
+}
+
+.diag-summary {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.diag-stat {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 10px 11px;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.03);
+}
+
+.diag-stat .kicker {
+  color: #8edfd4;
+  font-size: 8.5px;
+}
+
+.diag-stat strong {
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.diag-stat-sub {
+  color: var(--faint);
+  font-size: 9.5px;
+  line-height: 1.35;
+}
+
+.diag-strata {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 10px;
+}
+
+.diag-strata-row {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  gap: 2px 8px;
+  padding: 7px 9px;
+  border: 1px solid var(--hairline);
+  border-radius: 10px;
+  background: rgba(255, 255, 255, 0.025);
+  font-size: 11px;
+}
+
+.diag-strata-label {
+  color: #d7e3f0;
+  font-weight: 600;
+}
+
+.diag-strata-row > span:nth-child(2) {
+  color: #ffffff;
+  font-family: var(--font-mono);
+  font-weight: 600;
+}
+
+.diag-strata-sub {
+  grid-column: 1 / -1;
+  color: var(--faint);
+  font-size: 9.5px;
+}
+
+.diag-table-wrap {
+  max-height: 380px;
+  overflow: auto;
+  border: 1px solid var(--hairline);
+  border-radius: 12px;
+  scrollbar-color: rgba(255, 255, 255, 0.16) transparent;
+  scrollbar-width: thin;
+}
+
+.diag-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11px;
+}
+
+.diag-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  padding: 8px 8px;
+  border-bottom: 1px solid var(--hairline);
+  background: #0f1c30;
+  color: #a9bccf;
+  cursor: pointer;
+  font-size: 9px;
+  letter-spacing: 0.07em;
+  text-align: right;
+  text-transform: uppercase;
+  user-select: none;
+  white-space: nowrap;
+}
+
+.diag-table thead th[data-sort="name"] {
+  text-align: left;
+}
+
+.diag-table thead th.is-sorted {
+  color: #ffffff;
+}
+
+.diag-table thead th.is-sorted::after {
+  color: var(--accent);
+  content: " ↓";
+}
+
+.diag-table thead th.is-sorted[data-dir="asc"]::after {
+  content: " ↑";
+}
+
+.diag-table tbody td {
+  padding: 6px 8px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.05);
+  color: #d7e3f0;
+  vertical-align: top;
+}
+
+.diag-table tbody tr:hover td {
+  background: rgba(94, 234, 212, 0.05);
+}
+
+.diag-table tbody td:first-child {
+  text-align: left;
+}
+
+.diag-table td.num {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.diag-region {
+  display: block;
+  margin-top: 1px;
+  color: var(--faint);
+  font-size: 9px;
+  font-weight: 400;
+}
+
+@media (max-width: 900px) {
+  .diag-summary {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .diag-strata {
+    grid-template-columns: 1fr;
+  }
+}
 
 @media (max-width: 1180px) {
   .panel {
