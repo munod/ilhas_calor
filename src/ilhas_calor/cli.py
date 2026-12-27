@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import os
 from datetime import UTC, datetime
 
 import typer
@@ -8,6 +9,7 @@ import typer
 from .config import NDVI_DEFAULT_SCENES, Settings
 from .dem import DemError, build_reference_dem
 from .landcover import LandcoverError, build_reference_landcover
+from .logging_setup import configure_logging
 from .lst import LstError, build_lst
 from .pipeline import BuildError, BuildOptions, build_snapshots
 
@@ -18,20 +20,19 @@ app = typer.Typer(
 )
 
 
-def _configure_logging() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
-    # httpx registra URLs completas em INFO; com tokens/chaves isso vazaria segredos.
-    for noisy in ("httpx", "httpcore"):
-        logging.getLogger(noisy).setLevel(logging.WARNING)
+def _configure_logging(settings: Settings, *, debug: bool = False) -> dict:
+    """Console + arquivo rotativo (data/logs/ilhas.log), com redaction de segredos."""
+    return configure_logging(settings, debug=debug)
 
 
 @app.command()
 def dem(
     offline: bool = typer.Option(False, "--offline", help="Usa apenas tiles já baixados em data/raw/dem/skadi."),
+    debug: bool = typer.Option(False, "--debug", help="Ativa logs em nível DEBUG (sem logar URLs com segredos)."),
 ) -> None:
     """Baixa os tiles SRTM/Skadi e gera data/reference/rio_dem_250m.npz."""
-    _configure_logging()
     settings = Settings()
+    _configure_logging(settings, debug=debug)
     try:
         reference = build_reference_dem(settings, spacing_m=250.0, offline=offline)
     except DemError as exc:
@@ -55,10 +56,11 @@ def cobertura(
         max=24,
         help="Número máximo de cenas Sentinel-2 L2A usadas na mediana do NDVI.",
     ),
+    debug: bool = typer.Option(False, "--debug", help="Ativa logs em nível DEBUG (sem logar URLs com segredos)."),
 ) -> None:
     """Gera data/reference/rio_cobertura_250m.npz (uso do solo, WorldCover e NDVI)."""
-    _configure_logging()
     settings = Settings()
+    _configure_logging(settings, debug=debug)
     try:
         reference = build_reference_landcover(settings, offline=offline, max_ndvi_scenes=ndvi_scenes)
     except LandcoverError as exc:
@@ -103,10 +105,11 @@ def lst(
     offline: bool = typer.Option(False, "--offline", help="Reutiliza a cena LST já baixada em data/raw/lst."),
     start: str | None = typer.Option(None, "--start", help="Data inicial da busca (AAAA-MM-DD); padrão: 2 anos atrás."),
     end: str | None = typer.Option(None, "--end", help="Data final da busca (AAAA-MM-DD); padrão: hoje."),
+    debug: bool = typer.Option(False, "--debug", help="Ativa logs em nível DEBUG (sem logar URLs com segredos)."),
 ) -> None:
     """Valida o padrão espacial do mapa com LST do Landsat 8/9 (não entra no IDW)."""
-    _configure_logging()
     settings = Settings()
+    _configure_logging(settings, debug=debug)
     try:
         reference, validation = build_lst(
             settings, offline=offline, start=_parse_date(start), end=_parse_date(end)
@@ -182,10 +185,11 @@ def build(
             "quando não há estações suficientes ou o sinal é incoerente."
         ),
     ),
+    debug: bool = typer.Option(False, "--debug", help="Ativa logs em nível DEBUG (sem logar URLs com segredos)."),
 ) -> None:
     """Coleta os dados, interpola por IDW com correção altimétrica e gera os artefatos do mapa."""
-    _configure_logging()
     settings = Settings()
+    _configure_logging(settings, debug=debug)
     if no_lapse and lapse_rate_c_per_km is not None:
         typer.secho("Use apenas um de --no-lapse ou --lapse-rate.", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=2)
@@ -204,6 +208,7 @@ def build(
     try:
         manifest = build_snapshots(settings, options)
     except BuildError as exc:
+        logging.getLogger(__name__).error("Build falhou: %s", exc)
         typer.secho(f"Erro: {exc}", fg=typer.colors.RED, err=True)
         raise typer.Exit(code=1) from exc
     except Exception as exc:  # pragma: no cover - erro inesperado de rede/arquivo
@@ -287,12 +292,13 @@ def serve(
     host: str = typer.Option("127.0.0.1", help="Interface de rede."),
     port: int = typer.Option(8765, help="Porta HTTP."),
     reload: bool = typer.Option(False, "--reload", help="Recarrega o servidor ao editar o Python (desenvolvimento)."),
+    debug: bool = typer.Option(False, "--debug", help="Ativa logs em nível DEBUG (sem logar URLs com segredos)."),
 ) -> None:
     """Sobe a API, o refresh automático e serve o build do frontend (web/dist)."""
-    _configure_logging()
     import uvicorn
 
     settings = Settings()
+    log_info = _configure_logging(settings, debug=debug)
     if not (settings.processed_dir / "manifest.json").exists():
         typer.secho(
             "Aviso: data/processed/manifest.json ainda não existe. Rode `uv run ilhas build` antes de abrir o mapa.",
@@ -300,8 +306,24 @@ def serve(
         )
     if settings.refresh_minutes > 0:
         typer.echo(f"Refresh automático: a cada {settings.refresh_minutes} min (ILHAS_REFRESH_MINUTES=0 desativa)")
+    log_target = (
+        f"arquivo {log_info['file']} (rotação {log_info['max_mb']} MB × {log_info['backups']})"
+        if log_info["file"]
+        else "somente console"
+    )
+    typer.echo(f"Logs: nível {log_info['level']} · {log_target}")
     typer.echo(f"Servindo em http://{host}:{port}")
-    uvicorn.run("ilhas_calor.api:app", host=host, port=port, reload=reload)
+    if reload:
+        # O subprocesso do reload importa a API em um processo novo; ele reconfigura os logs ao importar.
+        os.environ["ILHAS_CONFIGURE_LOGGING"] = "1"
+    uvicorn.run(
+        "ilhas_calor.api:app",
+        host=host,
+        port=port,
+        reload=reload,
+        log_config=None,
+        log_level=str(log_info["level"]).lower(),
+    )
 
 
 if __name__ == "__main__":

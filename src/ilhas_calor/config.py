@@ -194,6 +194,23 @@ class Settings(BaseSettings):
         default=20,
         validation_alias=AliasChoices("ILHAS_REFRESH_MINUTES", "REFRESH_MINUTES"),
     )
+    # Logs: nível, arquivo (relativo a data_dir; vazio/"-"/"none"/"off" desativa) e rotação.
+    log_level: str = Field(
+        default="INFO",
+        validation_alias=AliasChoices("ILHAS_LOG_LEVEL", "LOG_LEVEL"),
+    )
+    log_file: str = Field(
+        default="logs/ilhas.log",
+        validation_alias=AliasChoices("ILHAS_LOG_FILE", "LOG_FILE"),
+    )
+    log_max_mb: int = Field(
+        default=10,
+        validation_alias=AliasChoices("ILHAS_LOG_MAX_MB", "LOG_MAX_MB"),
+    )
+    log_backups: int = Field(
+        default=5,
+        validation_alias=AliasChoices("ILHAS_LOG_BACKUPS", "LOG_BACKUPS"),
+    )
     metar_hours: int = Field(
         default=18,
         validation_alias=AliasChoices("ILHAS_METAR_HOURS", "METAR_HOURS"),
@@ -226,6 +243,25 @@ class Settings(BaseSettings):
     @property
     def dem_tiles_dir(self) -> Path:
         return self.raw_dir / "dem" / "skadi"
+
+    @property
+    def logs_dir(self) -> Path:
+        return self.data_dir / "logs"
+
+    @property
+    def log_file_path(self) -> Path | None:
+        """Caminho absoluto do arquivo de log, ou None quando o log em arquivo está desativado."""
+        value = str(self.log_file or "").strip()
+        if value.lower() in ("", "-", "none", "off", "false", "0"):
+            return None
+        path = Path(value).expanduser()
+        if not path.is_absolute():
+            path = self.data_dir / path
+        return path
+
+    @property
+    def build_history_file(self) -> Path:
+        return self.logs_dir / "builds.jsonl"
 
     @property
     def landcover_reference_file(self) -> Path:

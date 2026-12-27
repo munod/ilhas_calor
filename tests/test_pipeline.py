@@ -95,6 +95,19 @@ def test_build_offline_generates_snapshots_surface_and_manifest(settings: Settin
     # As faixas recortadas cobrem o município (pequena perda por simplificação).
     assert sum(areas) == pytest.approx(total_area_km2, rel=0.02)
 
+    # Histórico de builds em JSONL (rastreabilidade) e logs estruturados.
+    history_lines = settings.build_history_file.read_text(encoding="utf-8").splitlines()
+    entry = json.loads(history_lines[-1])
+    assert entry["status"] == "ok"
+    assert entry["mode"] == "offline"
+    assert entry["snapshots"] == 2
+    assert entry["latest_snapshot_id"] == "20261227T1600"
+    assert entry["generated_at"] == manifest["generated_at"]
+    assert entry["duration_s"] >= 0
+    source_ids = {source["id"] for source in entry["sources"]}
+    assert {"alerta_rio", "redemet", "open_meteo"} <= source_ids
+    assert entry["warnings_count"] == len(manifest["build"]["warnings"])
+
     # Nenhuma coordenada das faixas pode estar grosseiramente fora do bounding box do Rio.
     west, south, east, north = geo.bounds_wgs84
     def walk(coords):
@@ -338,6 +351,12 @@ def test_failed_build_preserves_previous_processed_artifacts(settings: Settings)
         build_snapshots(settings, BuildOptions(offline=True, demo_sensors=True, use_open_meteo=False))
     assert (settings.processed_dir / "manifest.json").read_bytes() == previous
     assert not (settings.data_dir / ".processed.tmp").exists()
+    history = [json.loads(line) for line in settings.build_history_file.read_text(encoding="utf-8").splitlines()]
+    assert history[0]["status"] == "ok"
+    assert history[-1]["status"] == "error"
+    assert history[-1]["mode"] == "offline"
+    assert "BuildError" in history[-1]["error"]
+    assert "Nenhuma observação real" in history[-1]["error"]
 
 
 def test_build_generates_landcover_diagnostics_and_bairros_artifact(settings: Settings) -> None:

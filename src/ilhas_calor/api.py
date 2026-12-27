@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+import os
 import time
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
@@ -18,6 +19,7 @@ from fastapi.staticfiles import StaticFiles
 
 from . import __version__
 from .config import Settings
+from .logging_setup import settings_redactor
 from .pipeline import SNAPSHOT_ID_RE
 
 logger = logging.getLogger(__name__)
@@ -60,10 +62,14 @@ def _manifest_age_seconds(settings: Settings) -> float | None:
     return max(0.0, (datetime.now(tz=UTC) - moment).total_seconds())
 
 
-def _refresh_once(settings: Settings) -> None:
+def _utc_now_iso() -> str:
+    return datetime.now(tz=UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _refresh_once(settings: Settings) -> dict:
     from .pipeline import BuildOptions, build_snapshots
 
-    build_snapshots(
+    return build_snapshots(
         settings,
         BuildOptions(
             offline=False,
@@ -73,18 +79,65 @@ def _refresh_once(settings: Settings) -> None:
     )
 
 
-async def _refresh_loop(settings: Settings) -> None:
+def _new_refresh_state(settings: Settings) -> dict:
+    return {
+        "enabled": settings.refresh_minutes > 0,
+        "interval_minutes": settings.refresh_minutes,
+        "in_progress": False,
+        "last_attempt_at": None,
+        "last_success_at": None,
+        "last_duration_s": None,
+        "last_error": None,
+        "last_snapshot_id": None,
+    }
+
+
+async def _perform_refresh(settings: Settings, state: dict) -> None:
+    """Executa um ciclo de refresh, registrando estado e logs (testável isoladamente)."""
+    started = time.monotonic()
+    state.update({"in_progress": True, "last_attempt_at": _utc_now_iso(), "last_error": None})
+    logger.info("Refresh automático iniciado (intervalo=%s min)", settings.refresh_minutes)
+    try:
+        manifest = await asyncio.to_thread(_refresh_once, settings)
+    except asyncio.CancelledError:
+        state["in_progress"] = False
+        raise
+    except Exception as exc:
+        elapsed = time.monotonic() - started
+        state.update(
+            {
+                "in_progress": False,
+                "last_duration_s": round(elapsed, 2),
+                "last_error": settings_redactor(settings).redact(f"{type(exc).__name__}: {exc}"),
+            }
+        )
+        logger.exception("Falha no refresh automático do mapa após %.2fs; mantendo o build anterior", elapsed)
+    else:
+        elapsed = time.monotonic() - started
+        state.update(
+            {
+                "in_progress": False,
+                "last_duration_s": round(elapsed, 2),
+                "last_success_at": _utc_now_iso(),
+                "last_error": None,
+                "last_snapshot_id": manifest.get("latest_snapshot_id"),
+            }
+        )
+        logger.info(
+            "Refresh automático concluído em %.2fs: %d snapshot(s), último=%s",
+            elapsed,
+            len(manifest.get("snapshots", [])),
+            manifest.get("latest_snapshot_id"),
+        )
+
+
+async def _refresh_loop(settings: Settings, state: dict) -> None:
     interval = max(60, int(settings.refresh_minutes * 60))
     while True:
         age = _manifest_age_seconds(settings)
         if age is not None and age < interval:
             await asyncio.sleep(interval - age)
-        try:
-            await asyncio.to_thread(_refresh_once, settings)
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.exception("Falha no refresh automático do mapa; mantendo o build anterior")
+        await _perform_refresh(settings, state)
         await asyncio.sleep(interval)
 
 
@@ -104,12 +157,13 @@ def _not_built() -> HTTPException:
 
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
+    refresh_state = _new_refresh_state(settings)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
         task: asyncio.Task | None = None
         if settings.refresh_minutes > 0:
-            task = asyncio.create_task(_refresh_loop(settings), name="ilhas-refresh")
+            task = asyncio.create_task(_refresh_loop(settings, refresh_state), name="ilhas-refresh")
             logger.info("Refresh automático ativo a cada %s min", settings.refresh_minutes)
         try:
             yield
@@ -140,12 +194,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     @app.get("/api/health")
     def health() -> dict:
         manifest = _read_manifest(settings, retries=1)
+        log_path = settings.log_file_path
         return {
             "status": "ok",
             "version": __version__,
             "refresh_minutes": settings.refresh_minutes,
             "generated_at": manifest.get("generated_at") if manifest else None,
             "latest_snapshot_id": manifest.get("latest_snapshot_id") if manifest else None,
+            "refresh": dict(refresh_state),
+            "log_file": str(log_path) if log_path is not None else None,
         }
 
     @app.get("/api/manifest")
@@ -201,4 +258,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     return app
 
 
-app = create_app()
+_startup_settings = Settings()
+if os.environ.get("ILHAS_CONFIGURE_LOGGING") == "1":
+    # Subprocesso do `ilhas serve --reload`: reconfigura os handlers ao importar a API.
+    from .logging_setup import configure_logging
+
+    configure_logging(_startup_settings)
+app = create_app(_startup_settings)

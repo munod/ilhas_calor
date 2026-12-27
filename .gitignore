@@ -9,6 +9,7 @@ web/node_modules/
 web/dist/
 data/raw/
 data/processed/
+data/logs/
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 data/.build.lock

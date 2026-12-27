@@ -7,6 +7,7 @@ import logging
 import os
 import re
 import shutil
+import time
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
@@ -61,6 +62,7 @@ from .landcover import (
     load_landcover_summary,
     load_reference_landcover,
 )
+from .logging_setup import settings_redactor
 from .models import Observation, observation_to_properties
 from .processing.contours import contour_bands, geometry_to_feature
 from .processing.covariate import (
@@ -661,6 +663,15 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
         raise BuildError(str(exc)) from exc
     covariate_mode_label = "both" if cov_terms == ("urban", "ndvi") else (cov_terms[0] if cov_terms else "off")
     all_warnings: list[str] = list(options.extra_warnings)
+    logger.info(
+        "Build iniciado: mode=%s demo_sensors=%s lapse_mode=%s covariate_mode=%s grid=%.0fm power=%.2f",
+        "offline" if options.offline else "online",
+        options.demo_sensors,
+        lapse_mode,
+        covariate_mode_label,
+        spacing,
+        power,
+    )
 
     logger.info("Coletando Alerta Rio (offline=%s)...", options.offline)
     alerta_result: AlertaFetchResult = fetch_alerta_observations(settings, offline=options.offline)
@@ -978,6 +989,22 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
 
             snapshot_id = snapshot_time_id(ref_local)
             round_trip = to_utc(ref_local).isoformat(timespec="seconds").replace("+00:00", "Z")
+            logger.debug(
+                "Snapshot %s (%s): %d pontos (%d reais no município, %d demo), Γ=%.2f °C/km (%s), "
+                "média=%.2f °C, LOO=%s °C (IDW puro=%s °C), covariável=%s%s",
+                snapshot_id,
+                ref_local.strftime("%d/%m %H:%M"),
+                len(observations),
+                len(city_real_indices),
+                sum(1 for obs in observations if obs.is_demo),
+                gamma_used,
+                lapse_source,
+                city_mean_c,
+                validation.get("mae_c"),
+                validation.get("baseline_mae_c"),
+                "ativa" if cov_meta.get("active") else "inativa",
+                f" ({cov_meta['reason']})" if cov_meta.get("reason") else "",
+            )
             if landcover_on_grid is not None and bairro_assignment is not None:
                 bairros_stats = compute_bairro_stats(
                     bairro_assignment,
@@ -1332,7 +1359,97 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
     return manifest
 
 
+def _utc_now_iso() -> str:
+    return datetime.now(tz=UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _build_history_entry(manifest: dict, duration_s: float) -> dict:
+    build = manifest.get("build", {})
+    sources = []
+    for source in build.get("sources_status", []):
+        sources.append(
+            {
+                "id": source.get("id"),
+                "name": source.get("name"),
+                "mode": source.get("mode"),
+                "stations_with_temperature": source.get("stations_with_temperature"),
+                "message": source.get("message"),
+            }
+        )
+    warnings = list(build.get("warnings", []))
+    return {
+        "timestamp": _utc_now_iso(),
+        "status": "ok",
+        "duration_s": round(float(duration_s), 2),
+        "mode": build.get("mode"),
+        "demo_sensors": build.get("demo_sensors"),
+        "lapse_mode": (manifest.get("elevation") or {}).get("lapse_mode"),
+        "covariate_mode": (manifest.get("covariate") or {}).get("mode"),
+        "active_covariate_snapshots": (manifest.get("covariate") or {}).get("active_snapshots", 0),
+        "grid_spacing_m": build.get("grid_spacing_m"),
+        "requested_power": build.get("requested_power"),
+        "snapshots": len(manifest.get("snapshots", [])),
+        "latest_snapshot_id": manifest.get("latest_snapshot_id"),
+        "generated_at": manifest.get("generated_at"),
+        "warnings_count": len(warnings),
+        "warnings": warnings[:20],
+        "sources": sources,
+    }
+
+
+def _failure_history_entry(options: BuildOptions, duration_s: float, exc: Exception) -> dict:
+    return {
+        "timestamp": _utc_now_iso(),
+        "status": "error",
+        "duration_s": round(float(duration_s), 2),
+        "mode": "offline" if options.offline else "online",
+        "demo_sensors": options.demo_sensors,
+        "lapse_mode": options.lapse_mode,
+        "covariate_mode": options.covariate_mode,
+        "error": f"{type(exc).__name__}: {exc}",
+    }
+
+
+def _append_build_history(settings: Settings, entry: dict) -> None:
+    """Acrescenta uma linha JSON ao histórico de builds; nunca derruba o build."""
+    path = settings.build_history_file
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        line = orjson.dumps(entry).decode("utf-8")
+        line = settings_redactor(settings).redact(line)
+        with path.open("ab") as handle:
+            handle.write(line.encode("utf-8") + b"\n")
+    except OSError as exc:  # pragma: no cover - disco cheio/permissão
+        logger.warning("Não foi possível gravar o histórico de builds em %s: %s", path, type(exc).__name__)
+
+
 def build_snapshots(settings: Settings, options: BuildOptions | None = None) -> dict:
     options = options or BuildOptions()
+    started = time.monotonic()
     with _build_lock(settings.data_dir):
-        return _build_snapshots_locked(settings, options)
+        try:
+            manifest = _build_snapshots_locked(settings, options)
+        except Exception as exc:
+            duration = time.monotonic() - started
+            logger.error("Build falhou após %.2fs: %s: %s", duration, type(exc).__name__, exc)
+            _append_build_history(settings, _failure_history_entry(options, duration, exc))
+            raise
+        duration = time.monotonic() - started
+        _append_build_history(settings, _build_history_entry(manifest, duration))
+        latest = manifest["snapshots"][-1]
+        sources_summary = ", ".join(
+            f"{source.get('id') or source.get('name')}={source.get('mode', 'n/d')}"
+            for source in manifest["build"].get("sources_status", [])
+        )
+        logger.info(
+            "Build concluído em %.2fs: %d snapshot(s), último=%s %s (%s), fontes: %s",
+            duration,
+            len(manifest["snapshots"]),
+            latest.get("label_date"),
+            latest.get("label_time"),
+            manifest.get("latest_snapshot_id"),
+            sources_summary,
+        )
+        for warning in manifest["build"].get("warnings", [])[:10]:
+            logger.warning("Aviso do build: %s", warning)
+        return manifest
