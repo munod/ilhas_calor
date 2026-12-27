@@ -6,6 +6,7 @@ from datetime import datetime
 
 import pytest
 from conftest import alerta_page_html
+from sounding_data import redemet_temp_payload
 
 from ilhas_calor.config import Settings, bands_spec
 from ilhas_calor.geo import load_geo_context
@@ -130,6 +131,9 @@ def test_build_offline_generates_snapshots_surface_and_manifest(settings: Settin
     assert latest["city_total_station_count"] == 10
     assert latest["elevation_adjusted"] is True
     assert latest["lapse_rate_c_per_km"] == 6.5
+    assert latest["lapse_source"] == "fixed"
+    assert manifest["context"]["aerodrome_bulletins"] == {"provider": None, "aerodromes": {}}
+    assert manifest["context"]["sounding"] is None
     assert latest["validation"]["n"] == 3
     assert latest["validation"]["baseline_mae_c"] is not None
     assert latest["validation"]["elevation_adjusted"] is True
@@ -267,6 +271,55 @@ def test_select_demo_observations_prefers_far_from_real_points_and_never_exceeds
     assert len(chosen) == 6
     assert "demo-iraja" not in {obs.station.id for obs in chosen}
     assert DEMO_FILL_TARGET == 12
+
+
+def test_lapse_mode_sounding_applies_only_within_12h_window_and_falls_back(settings: Settings) -> None:
+    # 07:00 local (10:00 UTC) é anterior à sondagem 12Z; 15:00 e 16:00 (18:00/19:00 UTC) estão na janela.
+    seed_alerta_cache(
+        settings,
+        {
+            "19": [("07:00:00", "27,0"), ("15:00:00", "32,0"), ("16:00:00", "33,8")],
+            "20": [("07:00:00", "24,0"), ("15:00:00", "29,5"), ("16:00:00", "30,4")],
+            "22": [("07:00:00", "23,0"), ("15:00:00", "28,2"), ("16:00:00", "29,0")],
+        },
+    )
+    cache_path = settings.raw_dir / "redemet" / "temp" / "latest.json"
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    cache_path.write_text(json.dumps(redemet_temp_payload()), encoding="utf-8")
+
+    manifest = build_snapshots(
+        settings,
+        BuildOptions(
+            offline=True,
+            demo_sensors=True,
+            use_open_meteo=False,
+            lapse_mode="sounding",
+        ),
+    )
+    snaps = {snap["label_time"]: snap for snap in manifest["snapshots"]}
+    assert set(snaps) == {"07:00", "15:00", "16:00"}
+    assert snaps["07:00"]["lapse_source"] == "fixed"
+    assert snaps["07:00"]["lapse_rate_c_per_km"] == 6.5
+    for label in ("15:00", "16:00"):
+        assert snaps[label]["lapse_source"] == "sounding"
+        assert snaps[label]["lapse_rate_c_per_km"] == pytest.approx(5.58, abs=0.05)
+    assert manifest["elevation"]["lapse_mode"] == "sounding"
+    assert manifest["context"]["sounding"] is not None
+    assert manifest["context"]["sounding"]["lapse_c_per_km"] == pytest.approx(5.58, abs=0.05)
+    assert manifest["context"]["sounding"]["inversion"] is False
+    # Status da sondagem em cache offline.
+    statuses = {status["id"]: status for status in manifest["build"]["sources_status"]}
+    assert statuses["redemet_temp"]["mode"] == "cache"
+
+    # Sem cache de sondagem, o modo sounding cai no Γ fixo (fallback) e não quebra o build.
+    cache_path.unlink()
+    fallback_manifest = build_snapshots(
+        settings,
+        BuildOptions(offline=True, demo_sensors=True, use_open_meteo=False, lapse_mode="sounding"),
+    )
+    assert all(snap["lapse_source"] == "fixed" for snap in fallback_manifest["snapshots"])
+    assert all(snap["lapse_rate_c_per_km"] == 6.5 for snap in fallback_manifest["snapshots"])
+    assert fallback_manifest["context"]["sounding"] is None
 
 
 def test_build_without_any_real_data_raises_build_error(settings: Settings) -> None:
