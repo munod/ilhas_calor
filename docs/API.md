@@ -1,0 +1,220 @@
+# API HTTP
+
+A API é servida pelo FastAPI junto com o build estático do frontend (`web/dist`). Por padrão:
+`http://127.0.0.1:8765` (ou `http://<ip-da-maquina>:8765` com `--host 0.0.0.0`). Documentação
+interativa em `/docs` e OpenAPI em `/openapi.json`.
+
+- Formato: JSON (`application/json`) e GeoJSON (`application/geo+json`).
+- Cache: respostas de manifesto e snapshots usam `Cache-Control: no-cache` (o frontend controla
+  a atualização pelo `generated_at`).
+- CORS: apenas `http://localhost:5173` e `http://127.0.0.1:5173` por padrão, mais o que estiver
+  em `ILHAS_CORS_ORIGINS` (separado por vírgula). O frontend servido pela própria API é
+  same-origin e não depende de CORS.
+- Escrita: não há endpoints de escrita; toda alteração de dados passa pelo `ilhas build`.
+
+## Endpoints
+
+### `GET /api/health`
+
+Estado do serviço, versão, intervalo de refresh e build ativo.
+
+```bash
+curl -s http://127.0.0.1:8765/api/health
+```
+
+```json
+{
+  "status": "ok",
+  "version": "0.1.0",
+  "refresh_minutes": 20,
+  "generated_at": "2026-12-27T20:38:35Z",
+  "latest_snapshot_id": "20261227T1715"
+}
+```
+
+`generated_at` e `latest_snapshot_id` ficam `null` se o mapa ainda não foi gerado; nesse caso
+as demais rotas de dados respondem 503.
+
+### `GET /api/manifest`
+
+Manifesto completo (`schema_version: 2`). É a fonte de verdade para faixas, cores, snapshots,
+contagens, status das fontes e textos de método.
+
+```bash
+curl -s http://127.0.0.1:8765/api/manifest -o manifest.json
+```
+
+Blocos de topo:
+
+| Campo | Conteúdo |
+| --- | --- |
+| `schema_version` | `2` (o frontend recusa versões anteriores e pede novo build). |
+| `generated_at` | Instante UTC do build em ISO 8601 (`Z`). |
+| `timezone` | `America/Sao_Paulo`. |
+| `municipality` | `name`, `bounds_wgs84` `[oeste, sul, leste, norte]`, `center`. |
+| `interpolation` | `method`, `name`, `power`, `grid_spacing_m`, `crs`, `min_stations_for_surface`, `bands_thresholds_c`, `clip`, `validation`. |
+| `elevation` | `enabled`, `source`, `url`, `attribution`, `tiles[]`, `reference_spacing_m`, `lapse_mode`, `default_lapse_rate_c_per_km`, `note`. |
+| `anomaly` | `thresholds_c`, `bands[]`, `baseline`, `description`. |
+| `bands[]` | Faixas absolutas: `index`, `min_c`, `max_c`, `label`, `short`, `color`. |
+| `snapshots[]` | Lista ordenada por horário; o último é o mais recente. |
+| `latest_snapshot_id` | ID do snapshot mais recente. |
+| `context` | `open_meteo` (status/horas) e `metar_provider` (`REDEMET`, `Aviation Weather Center (NOAA)` ou `null`). |
+| `sources[]` | Catálogo para o diálogo de fontes: `id`, `name`, `url`, `license`, `note`. |
+| `build` | `mode`, `demo_sensors`, `force_refresh`, `cache_ttl_minutes`, `has_border_stations`, `sources_status[]`, `warnings[]`. |
+| `disclaimer` | Texto de limitação exibido no diálogo. |
+
+#### Objeto de snapshot
+
+| Campo | Tipo | Descrição |
+| --- | --- | --- |
+| `id` | string | `YYYYMMDDTHHMM` no fuso local. |
+| `reference_time` / `reference_time_utc` | ISO 8601 | Horário de referência local (com offset) e UTC. |
+| `label_time` / `label_date` | string | Rótulos prontos (`17:15`, `27/12/2026`). |
+| `is_latest_public` | bool | Verdadeiro no último snapshot do conjunto. |
+| `station_count` | int | Total de pontos usados no IDW (município + borda + demo). |
+| `real_station_count` | int | Total de observações reais (município + borda). |
+| `city_real_station_count` | int | Estações reais dentro do município. |
+| `border_station_count` | int | Estações reais de apoio fora do município. |
+| `demo_station_count` | int | Sensores sintéticos usados. |
+| `city_total_station_count` | int | `city_real_station_count + demo_station_count` (pontos no município). |
+| `source_counts` | objeto | Contagem por `alerta_rio`, `metar`, `inmet`, `sensor`, `demo`. |
+| `station_min_c`, `station_max_c` | number | Extremos observados no município. |
+| `surface_min_c`, `surface_max_c` | number | Extremos da superfície interpolada dentro do limite. |
+| `city_mean_c` | number | Média ponderada pela área municipal (base da anomalia). |
+| `anomaly_min_c`, `anomaly_max_c` | number | Extremos da anomalia. |
+| `band_area_km2` | objeto | Área por índice de faixa absoluta presente. |
+| `anomaly_area_km2` | objeto | Área por índice de faixa de anomalia presente. |
+| `validation` | objeto | `n`, `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `baseline_mae_c`, `elevation_adjusted`. |
+| `lapse_rate_c_per_km` | number | Γ aplicado no snapshot. |
+| `empirical_lapse_c_per_km` | number \| null | Γ estimado por regressão (diagnóstico). |
+| `elevation_adjusted` | bool | Se o lapse foi aplicado. |
+| `max_lag_minutes` | int | Maior defasagem entre leitura e referência. |
+| `max_distance_km`, `mean_distance_km` | number | Distância de células do município à estação mais próxima. |
+| `model_reference_c`, `model_reference_hour` | number \| null, ISO | Referência Open-Meteo para o Centro (fora do IDW). |
+| `warnings[]` | string[] | Avisos do snapshot (demo, meta de pontos, cobertura, defasagem). |
+| `surface_url`, `anomaly_surface_url`, `stations_url` | string | Caminhos relativos à raiz da API. |
+
+### `GET /api/snapshots/{id}/surface.geojson`
+
+Faixas absolutas recortadas pelo limite municipal.
+
+```bash
+curl -s http://127.0.0.1:8765/api/snapshots/20261227T1715/surface.geojson
+```
+
+```json
+{
+  "type": "FeatureCollection",
+  "snapshot_id": "20261227T1715",
+  "reference_time": "2026-12-27T17:15:00-03:00",
+  "mode": "absolute",
+  "unit": "°C",
+  "features": [
+    {
+      "type": "Feature",
+      "properties": {
+        "band": 5,
+        "label": "30–32 °C",
+        "short": "30–32",
+        "min_c": 30.0,
+        "max_c": 32.0,
+        "color": "#ffb020",
+        "area_km2": 489.35
+      },
+      "geometry": { "type": "Polygon", "coordinates": [[[ -43.4, -22.9 ], "..."]] }
+    }
+  ]
+}
+```
+
+- Apenas faixas presentes no snapshot aparecem; `band` é o índice em `manifest.bands`.
+- A soma de `area_km2` cobre o município (diferença < 2% por simplificação).
+
+### `GET /api/snapshots/{id}/surface-anomaly.geojson`
+
+Mesma estrutura, com `mode: "anomaly"` e índices em `manifest.anomaly.bands` (8 faixas de 1 °C).
+O campo `label` já vem com sinal (ex.: `+1 a +2 °C`, `−3 a −2 °C`).
+
+```bash
+curl -s http://127.0.0.1:8765/api/snapshots/20261227T1715/surface-anomaly.geojson
+```
+
+### `GET /api/snapshots/{id}/stations.geojson`
+
+Pontos usados naquele snapshot (município, borda e demonstração).
+
+```bash
+curl -s http://127.0.0.1:8765/api/snapshots/20261227T1715/stations.geojson
+```
+
+Propriedades por feição:
+
+| Campo | Descrição |
+| --- | --- |
+| `id`, `name`, `operator_id` | Identificadores internos, nome exibido e código na fonte. |
+| `source` | `alerta_rio`, `metar`, `inmet`, `sensor` ou `demo`. |
+| `source_label` | Rótulo curto exibido (ex.: `METAR · SBGL`, `Alerta Rio`). |
+| `provider` | Para METAR: `REDEMET` ou `Aviation Weather Center (NOAA)`. |
+| `role` | `city` (município) ou `border` (apoio fora do município). |
+| `is_demo` | `true` para sensores sintéticos. |
+| `temperature_c` | Temperatura observada/gerada em °C. |
+| `anomaly_c` | `temperature_c − city_mean_c`. |
+| `humidity_pct` | Umidade relativa ou `null`. |
+| `elevation_m` | Altitude amostrada no DEM. |
+| `observed_at`, `observed_at_utc` | Horário da leitura (local com offset e UTC). |
+| `lag_minutes` | Defasagem inteira em minutos até o horário de referência. |
+| `neighborhood` | Bairro obtido por interseção espacial. |
+| `description` | Texto de apoio (ex.: aviso de sensor sintético ou aeródromo). |
+
+### `GET /api/bairros.geojson` e `GET /api/municipio.geojson`
+
+Limites simplificados (WGS84) usados nas camadas de referência do mapa. `bairros.geojson` traz
+`nome`, `regiao_adm` e `rp` por feição.
+
+### `GET /docs` e `GET /openapi.json`
+
+Swagger UI e esquema OpenAPI gerados pelo FastAPI. As rotas de dados aparecem sem schema
+detalhado de resposta; este documento descreve o contrato efetivo.
+
+### Frontend estático
+
+Se `web/dist/index.html` existir, a API monta `StaticFiles` na raiz (`/`) e serve HTML, JS, CSS,
+worker do MapLibre e `favicon.svg`. Sem build do frontend, `GET /` retorna um JSON indicando
+como compilar.
+
+## Erros
+
+| HTTP | `detail` | Quando |
+| --- | --- | --- |
+| `503` | `Mapa ainda não foi gerado. Execute \`uv run ilhas build\` e recarregue a página.` | Manifesto ausente (primeiro deploy ou troca atômica em andamento). |
+| `404` | `Artefato não encontrado.` | `snapshot_id` fora do padrão `YYYYMMDDTHHMM` ou `artifact` fora de `surface.geojson`, `surface-anomaly.geojson` e `stations.geojson`. |
+| `404` | `Snapshot não encontrado.` | ID válido em formato, mas ausente do manifesto atual, ou arquivo não existe. |
+
+IDs e nomes de artefatos são validados contra o manifesto e uma lista fechada; não há acesso a
+caminhos arbitrários.
+
+## Versionamento do contrato
+
+- `schema_version` no manifesto é incrementado em mudanças incompatíveis. A versão atual é
+  **2** (inclui `elevation`, `anomaly`, `anomaly_surface_url` e os novos campos de snapshot).
+- O frontend exige `schema_version >= 2`; manifestos antigos geram uma tela de erro pedindo
+  `uv run ilhas build`.
+- Campos novos devem ser aditivos dentro da mesma versão; remoções ou mudança de significado
+  exigem nova versão e atualização deste documento.
+
+## Exemplo mínimo em JavaScript
+
+```js
+const base = "http://127.0.0.1:8765";
+
+const manifest = await (await fetch(`${base}/api/manifest`)).json();
+const latest = manifest.snapshots.at(-1);
+
+const [absolute, anomaly, stations] = await Promise.all([
+  fetch(`${base}/api/${latest.surface_url}`).then((r) => r.json()),
+  fetch(`${base}/api/${latest.anomaly_surface_url}`).then((r) => r.json()),
+  fetch(`${base}/api/${latest.stations_url}`).then((r) => r.json()),
+]);
+
+console.log(latest.label_time, latest.city_mean_c, absolute.features.length, anomaly.features.length, stations.features.length);
+```
