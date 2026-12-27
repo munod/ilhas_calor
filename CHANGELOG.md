@@ -10,6 +10,25 @@ contrato da API (`schema_version` do manifesto) pode evoluir junto com o fronten
 
 ### Adicionado
 
+- **Logs e rastreabilidade:** configuração central em `logging_setup.py` com console + arquivo
+  rotativo `data/logs/ilhas.log` (padrão 10 MB × 5), linhas em UTC com nível, PID e logger,
+  `ILHAS_LOG_LEVEL`/`--debug`, `ILHAS_LOG_FILE` (vazio/`-` desativa) e
+  `ILHAS_LOG_MAX_MB`/`ILHAS_LOG_BACKUPS`. `httpx`/`httpcore`/`rasterio` permanecem em WARNING e
+  um filtro/formatador redige `REDEMET_API_KEY`, `INMET_TOKEN` e parâmetros `api_key=`/`token=`
+  em mensagens, tracebacks e no histórico.
+- **Histórico de builds e saúde do refresh:** cada build (manual ou automático) registra início,
+  fim, duração, fontes e avisos no log e acrescenta uma linha JSON a `data/logs/builds.jsonl`
+  (status `ok`/`error`, duração, modo, snapshots, fontes, erro redigido). `GET /api/health`
+  ganhou o bloco `refresh` (última tentativa, último sucesso, duração, erro, snapshot em
+  andamento) e `log_file`; o refresh automático loga início/fim/falha com traceback. O Uvicorn
+  passa a registrar também no arquivo (console e arquivo unificados), e o `serve --reload`
+  reconfigura os handlers no subprocesso.
+- **Logs de debug por snapshot:** `--debug` registra pontos, Γ, LOO, covariável e motivo de
+  fallback de cada snapshot; o build registra `Build iniciado`/`Build concluído` com fontes.
+- **Testes de logging:** suíte ampliada de 64 para 69 testes (rotação, formato UTC/PID, níveis,
+  redaction em mensagens/parâmetros/tracebacks, desativação do arquivo, refresh com sucesso e
+  falha redigida, histórico de builds ok/erro).
+
 - **Cobertura da terra e NDVI na grade de 250 m:** novo comando `uv run ilhas cobertura` gera
   `data/reference/rio_cobertura_250m.npz` + metadados com frações de área urbana, arbórea,
   herbácea/agrícola, água, solo exposto e outros (Uso do Solo 2019 do data.rio/IPP, 1:10.000,

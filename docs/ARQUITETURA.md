@@ -62,7 +62,8 @@ Princípios:
 | Módulo | Responsabilidade |
 | --- | --- |
 | `ilhas_calor/config.py` | `Settings` (pydantic-settings), limiares e paletas das faixas absolutas e de anomalia, tiles SRTM e atribuições. |
-| `ilhas_calor/cli.py` | Comandos `ilhas dem`, `ilhas cobertura`, `ilhas build`, `ilhas lst` e `ilhas serve`; configura logging e silencia `httpx`/`httpcore` para não vazar URLs com segredos. |
+| `ilhas_calor/cli.py` | Comandos `ilhas dem`, `ilhas cobertura`, `ilhas build`, `ilhas lst` e `ilhas serve`; chama `configure_logging` (com `--debug`) e passa `log_config=None` ao Uvicorn para unificar console/arquivo. |
+| `ilhas_calor/logging_setup.py` | Logging central: console + arquivo rotativo (`data/logs/ilhas.log`), formato UTC com PID/logger, níveis via `ILHAS_LOG_LEVEL`/`--debug`, filtro/formatador de redaction de segredos e `httpx`/`httpcore`/`rasterio` sempre em WARNING. |
 | `ilhas_calor/pipeline.py` | Orquestra fontes, sincronização, preenchimento de demonstração, covariável opcional, diagnósticos por bairro, troca atômica, geração das superfícies e do manifesto. |
 | `ilhas_calor/dem.py` | Download e leitura dos tiles HGT, amostragem bilinear, geração do raster de referência de 250 m e reamostragem para a grade do IDW. |
 | `ilhas_calor/landcover.py` | Comando `cobertura`: Uso do Solo 2019 (ArcGIS/data.rio/IPP), ESA WorldCover 2021, NDVI Sentinel-2 L2A, raster de referência de 250 m e metadados; sonda e registra o bloqueio do MapBiomas. |
@@ -126,6 +127,9 @@ Princípios:
 8. **Publicação** — GeoJSONs, `bairros.json`, `manifest.json` (com `landcover`, `covariate`,
    `context.diagnostics` e `context.lst_validation` quando houver) são escritos em diretório
    temporário; `data/processed/` é trocado por `rename` e o backup temporário é removido.
+9. **Rastreabilidade** — o wrapper de `build_snapshots` registra duração/fontes em log e
+   acrescenta uma linha a `data/logs/builds.jsonl` (sucesso ou falha), sempre sob o lock de
+   build; o refresh do servidor atualiza `refresh` em `/api/health` e loga início/fim/erro.
 
 ## Modelo de dados
 
@@ -154,6 +158,7 @@ Blocos principais:
   UTC, superfície, Γ, R², inversão, níveis e perfil) ou `null`, `diagnostics` (disponível,
   `night_cooling` e nota) e `lst_validation` (resumo da validação com Landsat ou `null`).
 - `build`: modo, opções, TTL, `sources_status[]` (inclui `redemet_taf`, `redemet_temp`) e avisos.
+- `GET /api/health` (fora do manifesto): além de `generated_at`/`latest_snapshot_id`, expõe `refresh` (última tentativa/sucesso/duração/erro redigido/snapshot) e `log_file`.
 
 Campos de cada snapshot (os mais usados):
 
@@ -204,6 +209,7 @@ Campos de cada snapshot (os mais usados):
 | `data/reference/` | Limite e bairros simplificados, DEM 250 m + meta, cobertura/NDVI 250 m + meta (`rio_cobertura_250m.*`), LST 250 m + meta + validação (`rio_lst_*`), cadastros Alerta/INMET/METAR e sondagem. | Sim |
 | `data/raw/` | Caches brutos: HTML do Alerta, JSON do INMET, METAR (REDEMET/NOAA), Status/TAF (`redemet/status`), sondagem TEMP (`redemet/temp`), Open-Meteo, tiles SRTM, Uso do Solo/WorldCover/NDVI (`cobertura/`) e cenas LST (`lst/`). | Não |
 | `data/processed/` | Manifesto, GeoJSONs e `bairros.json` por snapshot, limites para o frontend. | Não |
+| `data/logs/` | `ilhas.log` (+ backups `.1`…`.5`) e `builds.jsonl` (histórico de builds ok/erro). | Não |
 | `data/sensors.csv` | Sensores próprios do operador. | Não |
 | `web/dist/` | Build de produção do frontend. | Não |
 | `.env` | Credenciais e ajustes locais. | Não (permissão 600) |
@@ -298,6 +304,7 @@ Decisões de interface:
 | Sondagem TEMP como diagnóstico e modo `sounding` experimental | Gradiente real da baixa troposfera e detecção de inversão sem custo alto (cache de 6 h). | Apenas Galeão, 2×/dia; Γ superfície–850 hPa pode diferir da camada urbana; janela de 12 h no modo sounding. |
 | Demonstração limitada a 12 pontos no município | Permite demonstrar a malha-alvo sem mascarar a ausência de sensores físicos. | Valores sintéticos não servem para análise; aparecem em avisos e popups. |
 | Sem banco de dados | O volume é pequeno (dezenas de GeoJSONs) e artefatos versionáveis por build simplificam deploy e cache. | Não há consulta histórica arbitrária; o histórico é o conjunto de snapshots gerados. |
+| Logs em arquivo rotativo + JSONL, com redaction | Rastreabilidade local sem infraestrutura externa; o histórico de builds permite diagnosticar falhas e o `/api/health` expõe o último refresh. | Rotação por tamanho (10 MB × 5) sem compressão; logs de acesso do Uvicorn vão para o mesmo arquivo; arquivo não é servido pela API. |
 | Diagnóstico por bairro sem alterar o IDW | Explica o padrão espacial (cobertura, NDVI, altitude) sem comprometer a interpolação oficial; tabela e camadas são derivadas da grade de 250 m. | Correlações são descritivas; a cobertura municipal é de 2019 e o NDVI é uma mediana de 12 meses. |
 | Covariável experimental desligada por padrão | Com 10–13 estações, β é instável; o modo registra coeficientes/LOO e cai no modelo só com altitude quando o sinal é incoerente ou faltam estações. | Nos testes, NDVI piorou o LOO em todos os snapshots ativos e urbano foi rejeitado pelo sinal; não altera o mapa oficial. |
 | LST do Landsat apenas como validação | Corrobora o padrão superficial (forte relação com NDVI) sem misturar temperatura de superfície com ar a 2 m. | É uma cena de verão de outra data; a correlação geral com a anomalia do ar foi nula na captura. |

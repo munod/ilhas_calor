@@ -27,13 +27,30 @@ curl -s http://127.0.0.1:8765/api/health
   "status": "ok",
   "version": "0.1.0",
   "refresh_minutes": 20,
-  "generated_at": "2026-12-27T20:38:35Z",
-  "latest_snapshot_id": "20261227T1715"
+  "generated_at": "2026-12-27T23:47:57Z",
+  "latest_snapshot_id": "20261227T2015",
+  "refresh": {
+    "enabled": true,
+    "interval_minutes": 20,
+    "in_progress": false,
+    "last_attempt_at": "2026-12-28T00:08:01Z",
+    "last_success_at": "2026-12-28T00:08:13Z",
+    "last_duration_s": 12.4,
+    "last_error": null,
+    "last_snapshot_id": "20261227T2100"
+  },
+  "log_file": "data/logs/ilhas.log"
 }
 ```
 
-`generated_at` e `latest_snapshot_id` ficam `null` se o mapa ainda não foi gerado; nesse caso
-as demais rotas de dados respondem 503.
+- `generated_at` e `latest_snapshot_id` ficam `null` se o mapa ainda não foi gerado; nesse caso
+  as demais rotas de dados respondem 503.
+- `refresh` reflete o último ciclo do refresh automático no processo atual: `enabled`,
+  `interval_minutes`, `in_progress`, `last_attempt_at`, `last_success_at` (preservado se uma
+  tentativa posterior falhar), `last_duration_s`, `last_error` (mensagem redigida, sem segredos)
+  e `last_snapshot_id`. Zera (`null`) ao reiniciar o servidor.
+- `log_file` é o caminho do arquivo de log em uso ou `null` quando `ILHAS_LOG_FILE` está
+  desativado. O arquivo em si não é exposto pela API; os logs ficam no servidor.
 
 ### `GET /api/manifest`
 

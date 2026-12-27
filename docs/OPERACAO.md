@@ -74,6 +74,10 @@ Todas podem ficar em `.env` (não versionado) ou no ambiente do processo.
 | `ILHAS_CACHE_TTL_MINUTES` | `15` | TTL do cache bruto de METAR/REDEMET/NOAA e de Status/TAF (`/aerodromos/status`). |
 | `ILHAS_SOUNDING_CACHE_MINUTES` | `360` | TTL do cache da sondagem TEMP do Galeão (00Z/12Z; 6 h por padrão). |
 | `ILHAS_REFRESH_MINUTES` | `20` | Intervalo do refresh automático no servidor. `0` desativa. Valores positivos têm piso efetivo de 60 s. |
+| `ILHAS_LOG_LEVEL` | `INFO` | Nível dos logs: `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL`. O flag `--debug` nos comandos força `DEBUG` (sem logar URLs/segredos). |
+| `ILHAS_LOG_FILE` | `logs/ilhas.log` | Arquivo de log relativo a `ILHAS_DATA_DIR`. Vazio, `-`, `none` ou `off` deixam só o console. |
+| `ILHAS_LOG_MAX_MB` | `10` | Tamanho máximo de cada arquivo antes da rotação por tamanho. |
+| `ILHAS_LOG_BACKUPS` | `5` | Quantidade de backups mantidos (`.1` … `.5`). |
 | `ILHAS_METAR_HOURS` | `18` | Janela de horas pedida às fontes de METAR. |
 | `ILHAS_METAR_NOAA_ENABLED` | `true` | Permite o fallback NOAA sem chave. `false` restringe METAR à REDEMET. |
 | `ILHAS_DATA_DIR` | `data` | Diretório de dados (referência, bruto, processado). |
@@ -114,6 +118,9 @@ uv run ilhas build [opções]
 
 uv run ilhas serve [--host 0.0.0.0] [--port 8765] [--reload]
     Sobe a API, serve web/dist e agenda o refresh automático (se ILHAS_REFRESH_MINUTES > 0).
+
+Todos os comandos aceitam --debug para logs em nível DEBUG (httpx/httpcore/rasterio
+continuam em WARNING e segredos conhecidos são redigidos).
 ```
 
 ## 5. Rotinas de operação
@@ -206,11 +213,48 @@ ls -l .env                        # permissão -rw------- (600)
 Para rotacionar uma chave: gere a nova no provedor, atualize `.env`, reinicie o `serve` e rode
 `uv run ilhas build --no-cache` para validar a nova credencial.
 
-### Logs
+### Logs e rastreabilidade
 
-`uv run ilhas serve` registra em stdout/stderr. As linhas de `httpx`/`httpcore` ficam em
-WARNING de propósito para não registrar URLs com `api_key`/token. O refresh automático
-registra exceções sem interromper o servidor e mantém o último build válido.
+Os comandos (`dem`, `cobertura`, `lst`, `build`, `serve`) gravam logs no console **e** em
+`data/logs/ilhas.log` (relativo a `ILHAS_DATA_DIR`; `data/logs/` não é versionado). Cada linha
+tem horário UTC, nível, PID e logger:
+
+```text
+2026-12-27T23:47:57Z INFO [pid=4062329] ilhas_calor.pipeline: Build concluído em 11.47s: 20 snapshot(s), último=27/12/2026 20:15 (20261227T2015), fontes: alerta_rio=cache, ...
+2026-12-27T23:48:11Z INFO [pid=4063279] uvicorn.access: 127.0.0.1:58700 - "GET /api/health HTTP/1.1" 200
+```
+
+- **Nível e rotação:** `ILHAS_LOG_LEVEL` (padrão `INFO`) e `--debug`; `ILHAS_LOG_FILE`
+  (padrão `logs/ilhas.log`; vazio/`-`/`none`/`off` desativa); rotação por tamanho com
+  `ILHAS_LOG_MAX_MB=10` × `ILHAS_LOG_BACKUPS=5`. Em `serve --reload`, o subprocesso também
+  reconfigura os handlers ao importar a API.
+- **O que é registrado:** início e fim do build (duração, fontes e modos), cada etapa de coleta,
+  `Build falhou` com tipo/mensagem, avisos do build, snapshots em `DEBUG` (pontos, Γ, LOO,
+  covariável), início/fim/falha do refresh automático (com traceback), requisições HTTP do
+  Uvicorn e downloads de DEM/cobertura/LST.
+- **Histórico de builds:** cada build (manual ou refresh) acrescenta uma linha JSON a
+  `data/logs/builds.jsonl`: `timestamp`, `status` (`ok`/`error`), `duration_s`, `mode`,
+  `demo_sensors`, `lapse_mode`, `covariate_mode`, `snapshots`, `latest_snapshot_id`,
+  `generated_at`, `warnings_count`, `sources[]` (modo/estações) e `error` (em falhas).
+  O arquivo é redigido e cresce por append; para limpar, remova-o com o servidor parado.
+- **Saúde do refresh:** `GET /api/health` inclui `refresh` (última tentativa, último sucesso,
+  duração, erro redigido, snapshot e `in_progress`) e `log_file`. Use isso em monitoramento;
+  `last_error`/`last_success_at` refletem o processo atual e zeram ao reiniciar.
+- **Segurança:** `httpx`/`httpcore`/`rasterio` ficam sempre em WARNING porque REDEMET usa
+  `api_key` na query e o INMET coloca o token no caminho. Além disso, um filtro/formatador
+  substitui por `***` qualquer ocorrência conhecida de `REDEMET_API_KEY`/`INMET_TOKEN` e
+  parâmetros `api_key=`, `token=` ou `authorization=` — inclusive em tracebacks e no
+  histórico de builds. Ainda assim, evite colar logs completos em issues públicas.
+- **systemd:** o stdout continua indo para o journald (`journalctl -u ilhas-calor -f`); o
+  arquivo em `data/logs/` é complementar. Para retenção longa, use também `logrotate` ou a
+  política do journald.
+- **Diagnóstico rápido:**
+  ```bash
+  tail -f data/logs/ilhas.log
+  tail -n 5 data/logs/builds.jsonl
+  curl -s http://127.0.0.1:8765/api/health | python3 -m json.tool
+  uv run ilhas build --offline --debug   # detalha cada snapshot no log
+  ```
 
 ## 6. Execução como serviço (systemd) e proxy reverso
 
@@ -298,7 +342,8 @@ adicione autenticação no proxy (o app não tem login).
 | Build falha ao baixar tile SRTM | Sem internet e tile ausente. | Rode `uv run ilhas dem` com rede; ou use o DEM versionado. |
 | Mapa sem rótulos de rua / fundo preto | CDN da CARTO indisponível ou bloqueada. | O app continua com faixas/estações; verifique rede do cliente ou configure proxy. |
 | Rótulos de temperatura não aparecem | Zoom inicial abaixo de 9,6 (comum no celular). | Aproxime o mapa; pontos e popups continuam funcionando. |
-| Dados desatualizados | Servidor sem refresh ou fontes fora do ar. | Veja `build.sources_status` no manifesto e os logs; rode `build` manualmente. |
+| Dados desatualizados | Servidor sem refresh ou fontes fora do ar. | Veja `build.sources_status` no manifesto, `refresh.last_error` no `/api/health` e `data/logs/builds.jsonl`; rode `build` manualmente. |
+| Falha no refresh automático | Exceção durante build em background. | `curl /api/health` (`refresh.last_error`), `grep "Build falhou" data/logs/ilhas.log`; o build anterior permanece publicado. |
 | Aviso de malha com menos de 12 pontos | Menos de 12 estações reais no município. | Adicione sensores em `data/sensors.csv`, configure `INMET_TOKEN` ou mantenha demonstração explícita. |
 
 ## 9. Backup e recuperação

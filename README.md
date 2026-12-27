@@ -76,6 +76,10 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
   voltar para a aba.
 - **Operação local ou em rede:** API e frontend no mesmo processo (`ilhas serve`), sem banco de
   dados; artefatos estáticos com troca atômica e lock de build.
+- **Logs e rastreabilidade:** console + arquivo rotativo `data/logs/ilhas.log` (UTC, nível,
+  PID e logger; `ILHAS_LOG_LEVEL`, `--debug`, rotação 10 MB × 5), histórico de builds em
+  `data/logs/builds.jsonl` (sucesso/erro, duração, fontes), `/api/health` com estado do último
+  refresh e redaction automática de `REDEMET_API_KEY`/`INMET_TOKEN` em mensagens e tracebacks.
 
 ## Início rápido
 
@@ -234,13 +238,14 @@ Exemplo ilustrativo em [`data/sensors.example.csv`](data/sensors.example.csv).
 | `uv run ilhas build --lapse-mode sounding` | Modo experimental: usa o Γ da sondagem TEMP do Galeão por até 12 h, com fallback fixo. |
 | `uv run ilhas build --covariate off\|urban\|ndvi\|both` | Covariável experimental de cobertura/NDVI na interpolação (padrão `off`; fallback automático). |
 | `uv run ilhas build --grid 300 --power 2` | Ajusta grade (m) e expoente do IDW. |
-| `uv run ilhas serve [--host 0.0.0.0] [--port 8765]` | API + frontend + refresh automático (20 min). |
+| `uv run ilhas serve [--host 0.0.0.0] [--port 8765]` | API + frontend + refresh automático (20 min); logs em `data/logs/ilhas.log`. |
+| `uv run ilhas build --debug` | Igual ao build, com logs `DEBUG` por snapshot (sem URLs/segredos). |
 
 Lista completa de opções e rotinas em [docs/OPERACAO.md](docs/OPERACAO.md).
 
 ## API e estrutura
 
-Rotas: `/api/health`, `/api/manifest`, `/api/snapshots/{id}/surface.geojson`,
+Rotas: `/api/health` (inclui `refresh` e `log_file`), `/api/manifest`, `/api/snapshots/{id}/surface.geojson`,
 `/api/snapshots/{id}/surface-anomaly.geojson`, `/api/snapshots/{id}/stations.geojson`,
 `/api/snapshots/{id}/bairros.json`, `/api/bairros.geojson`, `/api/municipio.geojson`, `/docs`
 e `/openapi.json`. Contrato completo em [docs/API.md](docs/API.md).
@@ -250,14 +255,15 @@ src/ilhas_calor/       pipeline, DEM, cobertura/NDVI, diagnóstico, covariável,
 web/src/               frontend Vite + TypeScript + MapLibre (main, map, api, overlays, format, types)
 data/reference/        limites, bairros, DEM, cobertura/NDVI 250 m, LST/validação, cadastros e sondagem (versionados)
 data/raw, processed/   caches e artefatos gerados (não versionados)
+data/logs/             ilhas.log (+ backups) e builds.jsonl (não versionados)
 docs/                  arquitetura, metodologia, operação, API, fontes, validação LST e capturas
-tests/                 64 testes pytest
+tests/                 69 testes pytest
 ```
 
 ## Qualidade e testes
 
 ```bash
-uv run pytest -q                       # 64 testes
+uv run pytest -q                       # 69 testes
 uv run ruff check src tests
 cd web && npm run typecheck && npm run build
 ```
@@ -272,7 +278,9 @@ diagnóstico por bairro (estratos, correlações parciais, resfriamento relativo
 snapshot); covariável (modo inválido, suavização em disco, ridge, sinais, limite de efeito,
 LOO reajustado, fallback por falta de estações e ativação com 10 sensores reais); LST
 (correção de CRS, correlação parcial, validação sintética, cache offline); API (503/404,
-artefatos incluindo `bairros.json`, health). A interface foi verificada em navegador headless
+artefatos incluindo `bairros.json`, health e estado do refresh); logging (arquivo rotativo,
+formato UTC/PID, níveis e redaction de segredos em mensagens, parâmetros e tracebacks);
+histórico de builds em sucesso e falha. A interface foi verificada em navegador headless
 em desktop e mobile (modos absoluto/anomalia, popups com TAF, linha do tempo, diálogo com
 TAF/sondagem/LST, card e diálogo de diagnóstico, camadas temáticas e popup de bairro).
 
