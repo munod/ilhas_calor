@@ -338,3 +338,51 @@ def test_failed_build_preserves_previous_processed_artifacts(settings: Settings)
         build_snapshots(settings, BuildOptions(offline=True, demo_sensors=True, use_open_meteo=False))
     assert (settings.processed_dir / "manifest.json").read_bytes() == previous
     assert not (settings.data_dir / ".processed.tmp").exists()
+
+
+def test_build_generates_landcover_diagnostics_and_bairros_artifact(settings: Settings) -> None:
+    standard_seed(settings)
+    manifest = build_snapshots(
+        settings,
+        BuildOptions(offline=True, demo_sensors=True, use_open_meteo=False),
+    )
+    assert manifest["landcover"]["available"] is True
+    assert manifest["landcover"]["source"].startswith("Uso do Solo 2019")
+    assert manifest["landcover"]["mapbiomas"]["used"] is False
+    assert manifest["landcover"]["ndvi"]["scenes_used"] >= 1
+    assert manifest["covariate"]["mode"] == "off"
+    assert manifest["covariate"]["active_snapshots"] == 0
+    assert manifest["interpolation"]["method"] == "IDW + lapse rate"
+
+    latest = manifest["snapshots"][-1]
+    assert latest["bairros_url"] == f"snapshots/{latest['id']}/bairros.json"
+    diagnostics = latest["diagnostics"]
+    assert diagnostics["bairros_count"] >= 150
+    correlations = diagnostics["correlations"]
+    assert correlations["n_bairros"] >= 150
+    assert set(correlations["pearson"]) >= {"urban", "tree", "ndvi", "elevation"}
+    assert "partial_controlling_elevation" in correlations
+    assert set(diagnostics["strata"]) == {"high_urban", "low_urban", "high_tree", "low_tree"}
+    payload = json.loads(
+        (settings.processed_dir / "snapshots" / latest["id"] / "bairros.json").read_text(encoding="utf-8")
+    )
+    assert payload["snapshot_id"] == latest["id"]
+    assert payload["correlations"] == correlations
+    assert len(payload["bairros"]) == diagnostics["bairros_count"]
+    bairro = payload["bairros"][0]
+    for field in (
+        "name",
+        "mean_anomaly_c",
+        "mean_temp_c",
+        "urban_fraction",
+        "tree_fraction",
+        "ndvi_mean",
+        "mean_elevation_m",
+        "area_km2",
+    ):
+        assert field in bairro
+    assert all(0.0 <= (item["urban_fraction"] or 0.0) <= 1.0 for item in payload["bairros"])
+    night = manifest["context"]["diagnostics"]["night_cooling"]
+    assert night["available"] is False  # só há 15:00 e 16:00 neste teste
+    assert latest["covariate"]["active"] is False
+    assert latest["covariate"]["mode"] == "off"

@@ -15,7 +15,13 @@ def seed_processed(settings: Settings) -> None:
     manifest = {
         "schema_version": 1,
         "generated_at": "2026-12-27T19:20:00Z",
-        "snapshots": [{"id": "20261227T1600", "surface_url": "snapshots/20261227T1600/surface.geojson"}],
+        "snapshots": [
+            {
+                "id": "20261227T1600",
+                "surface_url": "snapshots/20261227T1600/surface.geojson",
+                "bairros_url": "snapshots/20261227T1600/bairros.json",
+            }
+        ],
         "latest_snapshot_id": "20261227T1600",
     }
     (processed / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
@@ -24,6 +30,7 @@ def seed_processed(settings: Settings) -> None:
         '{"type":"FeatureCollection","features":[]}', encoding="utf-8"
     )
     (snapshot_dir / "stations.geojson").write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
+    (snapshot_dir / "bairros.json").write_text('{"snapshot_id":"20261227T1600","bairros":[]}', encoding="utf-8")
     (processed / "bairros.geojson").write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
     (processed / "municipio.geojson").write_text('{"type":"FeatureCollection","features":[]}', encoding="utf-8")
 
@@ -62,6 +69,11 @@ def test_api_serves_manifest_snapshots_and_geojson(settings: Settings) -> None:
     stations = client.get("/api/snapshots/20261227T1600/stations.geojson")
     assert stations.status_code == 200
     assert stations.json()["features"] == []
+
+    diagnostics = client.get("/api/snapshots/20261227T1600/bairros.json")
+    assert diagnostics.status_code == 200
+    assert diagnostics.headers["content-type"].startswith("application/json")
+    assert diagnostics.json()["snapshot_id"] == "20261227T1600"
 
     assert client.get("/api/bairros.geojson").status_code == 200
     assert client.get("/api/municipio.geojson").status_code == 200
