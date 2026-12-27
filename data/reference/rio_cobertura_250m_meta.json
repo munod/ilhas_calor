@@ -1,0 +1,236 @@
+{
+  "source": "Uso do Solo 2019 (data.rio / IPP)",
+  "attribution": "Uso do Solo 2019 (data.rio / IPP, 1:10.000) · ESA WorldCover 2021 v200 (10 m, CC BY 4.0) · Sentinel-2 L2A NDVI (Copernicus, Earth Search AWS)",
+  "reference_spacing_m": 250.0,
+  "crs_grid": "EPSG:31983",
+  "grid_shape": [
+    153,
+    292
+  ],
+  "channels": [
+    "urban_fraction",
+    "tree_fraction",
+    "herbaceous_fraction",
+    "water_fraction",
+    "bare_fraction",
+    "other_fraction",
+    "ndvi_mean",
+    "ndvi_valid_fraction",
+    "wc_built_fraction",
+    "wc_tree_fraction",
+    "wc_water_fraction"
+  ],
+  "generated_at": "2026-12-27T22:20:38Z",
+  "file_sha256": "c285716a85724bd3bba626ae6d36cc68e226461ddc470cfacf484f0ba577ddc6",
+  "sources": {
+    "mapbiomas": {
+      "url": "https://storage.googleapis.com/mapbiomas-public/initiatives/brasil/collection_10/lulc/coverage/brazil_coverage_2024.tif",
+      "status": "bloqueado_http_403",
+      "http_status": 403,
+      "available": false,
+      "used": false,
+      "checked_at": "2026-12-27T22:17:26Z",
+      "note": "Acesso anônimo ao bucket público negado; documentado em docs/FONTES.md."
+    },
+    "uso_solo_2019": {
+      "url": "https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Cartografia/Uso_do_Solo/MapServer/10",
+      "license": "Dados públicos da Prefeitura do Rio de Janeiro / data.rio (Ipp)",
+      "year": 2019,
+      "scale": "1:10.000",
+      "available": true,
+      "error": null,
+      "features": 14797,
+      "classes": {
+        "urban": {
+          "Áreas institucionais e de infraestrutura pública": 591,
+          "Áreas não edificadas": 1874,
+          "Áreas de comércio e serviços": 734,
+          "Áreas de educação e saúde": 888,
+          "Áreas de exploração mineral": 103,
+          "Áreas de lazer": 1386,
+          "Áreas de transporte": 108,
+          "Áreas industriais": 285,
+          "Áreas residenciais": 1621,
+          "Favela": 1074
+        },
+        "tree": {
+          "Cobertura arbórea e arbustiva": 2461
+        },
+        "herbaceous": {
+          "Cobertura gramíneo lenhosa": 1849,
+          "Áreas agrícolas": 534
+        },
+        "water": {
+          "Corpos hídricos": 304
+        },
+        "bare": {
+          "Afloramentos rochosos e depósitos sedimentares": 804
+        },
+        "other": {
+          "Áreas sujeitas à inundação": 181
+        }
+      },
+      "mapped_cell_fraction_mean": 0.4312,
+      "pixel_counts": {
+        "urban": 6072331,
+        "tree": 3616076,
+        "herbaceous": 1594922,
+        "water": 260597,
+        "bare": 196253,
+        "other": 298860
+      }
+    },
+    "worldcover_2021": {
+      "url": "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_S24W045_Map.tif",
+      "license": "ESA WorldCover 2021 v200 — CC BY 4.0",
+      "year": 2021,
+      "resolution_m": 10,
+      "valid_pixel_fraction": 1.0,
+      "class_pixel_fraction": {
+        "10": 0.2528,
+        "20": 0.0,
+        "30": 0.1195,
+        "40": 0.002,
+        "50": 0.2287,
+        "60": 0.0053,
+        "80": 0.3563,
+        "90": 0.0218,
+        "95": 0.0135
+      },
+      "agreement": {
+        "urban_vs_worldcover_built_r": 0.897,
+        "tree_vs_worldcover_tree_r": 0.855
+      }
+    },
+    "ndvi": {
+      "provider": "Sentinel-2 L2A (Copernicus, Earth Search / AWS)",
+      "resolution_m": 20.0,
+      "window": [
+        "2025-12-27",
+        "2026-12-27"
+      ],
+      "available_scenes": 48,
+      "selected_scenes": 12,
+      "scenes": [
+        {
+          "id": "S2B_23KPQ_20251228_0_L2A",
+          "datetime": "2025-12-28T13:08:35.823000Z",
+          "cloud_cover": 0.369106,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.11",
+          "valid_pixel_fraction": 0.993,
+          "valid_fraction_mean": 0.993
+        },
+        {
+          "id": "S2C_23KPQ_20260112_0_L2A",
+          "datetime": "2026-01-12T13:08:32.729000Z",
+          "cloud_cover": 0.00623,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.11",
+          "valid_pixel_fraction": 0.0078,
+          "valid_fraction_mean": 0.0079
+        },
+        {
+          "id": "S2C_23KPQ_20260201_0_L2A",
+          "datetime": "2026-02-01T13:08:35.253000Z",
+          "cloud_cover": 0.359415,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.11",
+          "valid_pixel_fraction": 0.9992,
+          "valid_fraction_mean": 0.9992
+        },
+        {
+          "id": "S2A_23KPQ_20260315_0_L2A",
+          "datetime": "2026-03-15T13:08:57.414000Z",
+          "cloud_cover": 0.204372,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.9944,
+          "valid_fraction_mean": 0.9944
+        },
+        {
+          "id": "S2A_23KPQ_20260404_0_L2A",
+          "datetime": "2026-04-04T13:08:56.571000Z",
+          "cloud_cover": 0.035053,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.9977,
+          "valid_fraction_mean": 0.9977
+        },
+        {
+          "id": "S2B_23KPQ_20260507_0_L2A",
+          "datetime": "2026-05-07T13:08:33.504000Z",
+          "cloud_cover": 0.291439,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.999,
+          "valid_fraction_mean": 0.999
+        },
+        {
+          "id": "S2B_23KPQ_20260606_0_L2A",
+          "datetime": "2026-06-06T13:08:33.539000Z",
+          "cloud_cover": 1.498432,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.9967,
+          "valid_fraction_mean": 0.9967
+        },
+        {
+          "id": "S2C_23KPQ_20260721_0_L2A",
+          "datetime": "2026-07-21T13:08:37.992000Z",
+          "cloud_cover": 0.01359,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.9984,
+          "valid_fraction_mean": 0.9984
+        },
+        {
+          "id": "S2B_23KPQ_20260805_0_L2A",
+          "datetime": "2026-08-05T13:08:36.161000Z",
+          "cloud_cover": 0.018636,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.9989,
+          "valid_fraction_mean": 0.9989
+        },
+        {
+          "id": "S2B_23KPQ_20260904_0_L2A",
+          "datetime": "2026-09-04T13:08:33.709000Z",
+          "cloud_cover": 0.02572,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.12",
+          "valid_pixel_fraction": 0.9976,
+          "valid_fraction_mean": 0.9976
+        },
+        {
+          "id": "S2A_23KPQ_20261001_0_L2A",
+          "datetime": "2026-10-01T13:08:49.781000Z",
+          "cloud_cover": 7.058447,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.13",
+          "valid_pixel_fraction": 0.97,
+          "valid_fraction_mean": 0.97
+        },
+        {
+          "id": "S2B_23KPQ_20261103_0_L2A",
+          "datetime": "2026-11-03T13:08:37.204000Z",
+          "cloud_cover": 33.956537,
+          "grid": "MGRS-23KPQ",
+          "processing_baseline": "05.13",
+          "valid_pixel_fraction": 0.478,
+          "valid_fraction_mean": 0.478
+        }
+      ],
+      "scenes_used": 12,
+      "min_valid_fraction": 0.5
+    }
+  },
+  "stats": {
+    "inside_urban_fraction_mean": 0.5132,
+    "primary_source": "Uso do Solo 2019 (data.rio / IPP)",
+    "inside_tree_fraction_mean": 0.2918,
+    "inside_ndvi_mean": 0.5401
+  },
+  "warnings": [],
+  "note": "Raster de referência alinhado à grade IDW (250 m, EPSG:31983). urban_fraction/tree_fraction vêm do Uso do Solo 2019; WorldCover 2021 é conferência independente. NDVI é a mediana de cenas Sentinel-2 L2A com máscara SCL. MapBiomas C10 não foi usado porque o bucket público negou acesso anônimo (HTTP 403 em 27/12/2026)."
+}

@@ -1,11 +1,14 @@
 from __future__ import annotations
 
 import logging
+from datetime import UTC, datetime
 
 import typer
 
-from .config import Settings
+from .config import NDVI_DEFAULT_SCENES, Settings
 from .dem import DemError, build_reference_dem
+from .landcover import LandcoverError, build_reference_landcover
+from .lst import LstError, build_lst
 from .pipeline import BuildError, BuildOptions, build_snapshots
 
 app = typer.Typer(
@@ -43,6 +46,110 @@ def dem(
 
 
 @app.command()
+def cobertura(
+    offline: bool = typer.Option(False, "--offline", help="Usa apenas caches em data/raw/cobertura, sem acessar a internet."),
+    ndvi_scenes: int = typer.Option(
+        NDVI_DEFAULT_SCENES,
+        "--ndvi-scenes",
+        min=1,
+        max=24,
+        help="Número máximo de cenas Sentinel-2 L2A usadas na mediana do NDVI.",
+    ),
+) -> None:
+    """Gera data/reference/rio_cobertura_250m.npz (uso do solo, WorldCover e NDVI)."""
+    _configure_logging()
+    settings = Settings()
+    try:
+        reference = build_reference_landcover(settings, offline=offline, max_ndvi_scenes=ndvi_scenes)
+    except LandcoverError as exc:
+        typer.secho(f"Erro: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    meta = reference.metadata
+    typer.secho("Cobertura de referência gerada", fg=typer.colors.GREEN, bold=True)
+    typer.echo(f"  Grade: {reference.channels['urban_fraction'].shape[1]} × {reference.channels['urban_fraction'].shape[0]} células de 250 m")
+    typer.echo(f"  Fonte principal: {meta.get('source')}")
+    mapbiomas = meta.get("sources", {}).get("mapbiomas", {})
+    typer.echo(f"  MapBiomas (sonda): {mapbiomas.get('status')} — não usado")
+    stats = meta.get("stats", {})
+    typer.echo(
+        "  Médias no município: "
+        f"urbano {stats.get('inside_urban_fraction_mean')} · "
+        f"arbóreo {stats.get('inside_tree_fraction_mean')} · "
+        f"NDVI {stats.get('inside_ndvi_mean')}"
+    )
+    agreement = meta.get("sources", {}).get("worldcover_2021", {}).get("agreement", {})
+    typer.echo(
+        f"  WorldCover 2021 (conferência): r urbano={agreement.get('urban_vs_worldcover_built_r')} · "
+        f"r arbóreo={agreement.get('tree_vs_worldcover_tree_r')}"
+    )
+    ndvi = meta.get("sources", {}).get("ndvi", {})
+    typer.echo(f"  NDVI: {ndvi.get('scenes_used', 0)} cena(s) Sentinel-2 L2A · janela {ndvi.get('window')}")
+    typer.echo(f"  Arquivo: {settings.landcover_reference_file}")
+    for warning in meta.get("warnings", []):
+        typer.secho(f"  Aviso: {warning}", fg=typer.colors.YELLOW)
+
+
+def _parse_date(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.fromisoformat(value).replace(tzinfo=UTC)
+    except ValueError as exc:
+        raise typer.BadParameter("Use o formato AAAA-MM-DD.") from exc
+
+
+@app.command()
+def lst(
+    offline: bool = typer.Option(False, "--offline", help="Reutiliza a cena LST já baixada em data/raw/lst."),
+    start: str | None = typer.Option(None, "--start", help="Data inicial da busca (AAAA-MM-DD); padrão: 2 anos atrás."),
+    end: str | None = typer.Option(None, "--end", help="Data final da busca (AAAA-MM-DD); padrão: hoje."),
+) -> None:
+    """Valida o padrão espacial do mapa com LST do Landsat 8/9 (não entra no IDW)."""
+    _configure_logging()
+    settings = Settings()
+    try:
+        reference, validation = build_lst(
+            settings, offline=offline, start=_parse_date(start), end=_parse_date(end)
+        )
+    except LstError as exc:
+        typer.secho(f"Erro: {exc}", fg=typer.colors.RED, err=True)
+        raise typer.Exit(code=1) from exc
+    meta = reference.metadata
+    corr = validation.get("bairro_correlations", {})
+    partial = validation.get("bairro_partial_elevation", {})
+    grid_corr = validation.get("grid_correlations", {})
+    contrast = validation.get("contrast", {})
+    typer.secho("Validação com LST concluída", fg=typer.colors.GREEN, bold=True)
+    typer.echo(
+        f"  Cena: {meta.get('scene_id')} ({meta.get('scene_datetime_utc')}, nuvens {meta.get('cloud_cover')}%) · "
+        f"células válidas no município: {meta.get('valid_cell_fraction')}"
+    )
+    typer.echo(
+        f"  Snapshot do ar comparado: {validation.get('air_snapshot_date')} {validation.get('air_snapshot_label')} "
+        f"(passagem ~{meta.get('overpass_local_time')} local; diferença {validation.get('max_abs_time_difference_minutes')} min)"
+    )
+    typer.echo(
+        f"  Bairros (n={validation.get('n_bairros')}): LST × ar Spearman {corr.get('lst_vs_air_spearman')} · "
+        f"Pearson {corr.get('lst_vs_air_pearson')} · parcial (altitude) {partial.get('lst_vs_air_given_elevation')}"
+    )
+    typer.echo(
+        f"  Bairros: LST × urbano {corr.get('lst_vs_urban_spearman')} · LST × arbóreo {corr.get('lst_vs_tree_spearman')} · "
+        f"LST × NDVI {corr.get('lst_vs_ndvi_spearman')}"
+    )
+    typer.echo(
+        f"  Grade (n={grid_corr.get('n_cells')} células): LST × urbano {grid_corr.get('lst_vs_urban_spearman')} · "
+        f"LST × arbóreo {grid_corr.get('lst_vs_tree_spearman')} · LST × NDVI {grid_corr.get('lst_vs_ndvi_spearman')}"
+    )
+    typer.echo(
+        f"  Extremos (10 bairros): LST média nos 10 mais quentes no ar {contrast.get('hot_air_mean_lst_anomaly_c')} °C vs "
+        f"{contrast.get('cool_air_mean_lst_anomaly_c')} °C nos 10 mais frios"
+    )
+    typer.echo(f"  Referência: {settings.lst_reference_file}")
+    typer.echo(f"  Validação: {settings.lst_validation_file}")
+    typer.echo("  Próximo passo: `uv run ilhas build` para incluir o cartão de validação no manifesto.")
+
+
+@app.command()
 def build(
     offline: bool = typer.Option(False, "--offline", help="Usa apenas caches locais em data/raw, sem acessar a internet."),
     demo_sensors: bool | None = typer.Option(
@@ -66,6 +173,15 @@ def build(
             "'sounding' (experimental: Γ da sondagem TEMP do Galeão, fallback fixo)."
         ),
     ),
+    covariate: str | None = typer.Option(
+        None,
+        "--covariate",
+        help=(
+            "Covariável experimental na interpolação: 'off' (padrão), 'urban', 'ndvi' ou 'both'. "
+            "Usa cobertura da terra/NDVI em buffer de 500 m e cai no modelo apenas com altitude "
+            "quando não há estações suficientes ou o sinal é incoerente."
+        ),
+    ),
 ) -> None:
     """Coleta os dados, interpola por IDW com correção altimétrica e gera os artefatos do mapa."""
     _configure_logging()
@@ -83,6 +199,7 @@ def build(
         power=power,
         lapse_rate_c_per_km=effective_lapse,
         lapse_mode=lapse_mode,
+        covariate_mode=covariate,
     )
     try:
         manifest = build_snapshots(settings, options)
@@ -125,6 +242,31 @@ def build(
     bulletins = manifest.get("context", {}).get("aerodrome_bulletins", {})
     if bulletins.get("aerodromes"):
         typer.echo(f"  Boletins de aeródromo (TAF/avisos): {len(bulletins['aerodromes'])} localidades via REDEMET")
+    landcover = manifest.get("landcover") or {}
+    if landcover.get("available"):
+        stats = landcover.get("stats") or {}
+        typer.echo(
+            f"  Cobertura da terra ({landcover.get('source')}): urbano {stats.get('inside_urban_fraction_mean')} · "
+            f"arbóreo {stats.get('inside_tree_fraction_mean')} · NDVI {stats.get('inside_ndvi_mean')}"
+        )
+    diagnostics = (latest.get("diagnostics") or {}) if latest else {}
+    correlations = (diagnostics.get("correlations") or {}).get("pearson") or {}
+    if correlations:
+        typer.echo(
+            "  Diagnóstico por bairro (r de Pearson com a anomalia): "
+            f"urbano {correlations.get('urban')} · arbóreo {correlations.get('tree')} · "
+            f"NDVI {correlations.get('ndvi')} (n={diagnostics['correlations'].get('n_bairros')} bairros)"
+        )
+    covariate = manifest.get("covariate") or {}
+    if covariate.get("mode", "off") != "off":
+        active = covariate.get("active_snapshots", 0)
+        typer.echo(
+            f"  Covariável ({covariate.get('mode')}): ativa em {active}/{covariate.get('total_snapshots')} snapshot(s)"
+        )
+        if not (latest.get("covariate") or {}).get("active"):
+            reason = (latest.get("covariate") or {}).get("reason")
+            if reason:
+                typer.echo(f"      Último snapshot em fallback: {reason}")
     typer.echo(f"  Artefatos: {settings.processed_dir / 'manifest.json'}")
     for source in manifest["build"]["sources_status"]:
         message = f"  - {source.get('name')}: {source.get('mode', 'n/d')}"

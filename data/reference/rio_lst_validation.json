@@ -1,0 +1,103 @@
+{
+  "provider": "Landsat 8/9 Collection 2 Level-2 via Microsoft Planetary Computer",
+  "scene_id": "LC09_L2SP_217076_20250216_02_T1",
+  "scene_datetime_utc": "2025-02-16T12:52:11.351001Z",
+  "scene_date_local": "2025-02-16",
+  "overpass_local_time": "09:52",
+  "cloud_cover": 0.37,
+  "valid_cell_fraction": 0.9859,
+  "air_snapshot_id": "20261227T1000",
+  "air_snapshot_label": "10:00",
+  "air_snapshot_date": "27/12/2026",
+  "n_bairros": 138,
+  "max_abs_time_difference_minutes": 8,
+  "bairro_correlations": {
+    "lst_vs_air_pearson": 0.026,
+    "lst_vs_air_spearman": -0.008,
+    "lst_vs_urban_spearman": -0.273,
+    "lst_vs_tree_spearman": 0.216,
+    "lst_vs_ndvi_spearman": -0.845,
+    "lst_vs_elevation_spearman": -0.551
+  },
+  "bairro_partial_elevation": {
+    "lst_vs_air_given_elevation": -0.09,
+    "air_vs_urban_given_elevation": 0.26,
+    "lst_vs_urban_given_elevation": -0.247
+  },
+  "grid_correlations": {
+    "lst_vs_urban_spearman": -0.165,
+    "lst_vs_tree_spearman": 0.195,
+    "lst_vs_ndvi_spearman": -0.85,
+    "lst_vs_elevation_spearman": -0.348,
+    "n_cells": 18988
+  },
+  "contrast": {
+    "hot_air_mean_lst_anomaly_c": 4.199,
+    "cool_air_mean_lst_anomaly_c": 2.422,
+    "hot_lst_mean_air_anomaly_c": 0.925,
+    "cool_lst_mean_air_anomaly_c": 0.306
+  },
+  "top_bottom": {
+    "hottest_air_bairros": [
+      "Galeão",
+      "Barra Olímpica",
+      "Barra da Tijuca",
+      "Gardênia Azul",
+      "Portuguesa",
+      "Curicica",
+      "Cidade de Deus",
+      "Anil",
+      "Jardim Guanabara",
+      "Jardim Carioca"
+    ],
+    "coolest_air_bairros": [
+      "Barra de Guaratiba",
+      "Colégio",
+      "Irajá",
+      "Senador Camará",
+      "Vista Alegre",
+      "Cosmos",
+      "Santíssimo",
+      "Campo Grande",
+      "Inhoaíba",
+      "Senador Vasconcelos"
+    ],
+    "hottest_lst_bairros": [
+      "Gardênia Azul",
+      "Cachambi",
+      "Del Castilho",
+      "Marechal Hermes",
+      "Coelho Neto",
+      "Higienópolis",
+      "Bento Ribeiro",
+      "Magalhães Bastos",
+      "Honório Gurgel",
+      "Jardim América"
+    ],
+    "coolest_lst_bairros": [
+      "Jacarepaguá",
+      "Vargem Pequena",
+      "Urca",
+      "São Conrado",
+      "Camorim",
+      "Joá",
+      "Vargem Grande",
+      "Barra de Guaratiba",
+      "Alto da Boa Vista",
+      "Grumari"
+    ],
+    "mean_lst_anomaly_hot_air_c": 4.199,
+    "mean_lst_anomaly_cool_air_c": 2.422,
+    "mean_air_anomaly_hot_lst_c": 0.925,
+    "mean_air_anomaly_cool_lst_c": 0.306
+  },
+  "municipality_mean_lst_c": 42.12,
+  "generated_at": "2026-12-27T22:29:16Z",
+  "note": "LST é temperatura de superfície, não temperatura do ar a 2 m. A comparação usa a anomalia espacial (desvio da média municipal) da LST e do snapshot do ar mais próximo ao horário de passagem; como as datas diferem, é uma corroboração espacial, não uma validação absoluta.",
+  "limitations": [
+    "A cena Landsat e o snapshot do ar são de datas diferentes; a comparação é de padrão espacial.",
+    "LST representa superfície (telhados, asfalto, copa) e responde à radiação solar; o ar a 2 m tem inércia térmica diferente.",
+    "Resolução térmica nativa de 30 m (100 m no sensor), reamostrada para 250 m; uma cena de verão não representa a climatologia.",
+    "Correlações entre células e bairros são descritivas e espacialmente autocorrelacionadas."
+  ]
+}

@@ -55,6 +55,65 @@ SOUNDING_STATION_NAME = "Galeão — Aeroporto Internacional"
 # Janela em que o gradiente da sondagem pode ser aplicado no modo `sounding`.
 SOUNDING_APPLY_WINDOW_HOURS = 12
 
+# Cobertura da terra, NDVI e covariáveis (além da altitude) na grade de 250 m.
+# O MapBiomas Brasil (coleção 10) é tentado primeiro, mas o bucket público passou a
+# responder HTTP 403 para acesso anônimo em 27/12/2026; o comando `ilhas cobertura`
+# registra a tentativa e usa Uso do Solo 2019 (data.rio/IPP) + ESA WorldCover 2021.
+MAPBIOMAS_BRASIL_C10_URL = (
+    "https://storage.googleapis.com/mapbiomas-public/initiatives/brasil/"
+    "collection_10/lulc/coverage/brazil_coverage_2024.tif"
+)
+USO_SOLO_2019_URL = "https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Cartografia/Uso_do_Solo/MapServer/10"
+SIG_FLORESTA_2018_URL = (
+    "https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Meio_Ambiente/SIG_Floresta_2018/MapServer/0"
+)
+WORLDCOVER_2021_URL = (
+    "https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/"
+    "ESA_WorldCover_10m_2021_v200_S24W045_Map.tif"
+)
+EARTH_SEARCH_STAC_URL = "https://earth-search.aws.element84.com/v1/search"
+EARTH_SEARCH_SENTINEL2_COLLECTION = "https://earth-search.aws.element84.com/v1/collections/sentinel-2-l2a"
+PLANETARY_COMPUTER_STAC_URL = "https://planetarycomputer.microsoft.com/api/stac/v1"
+PLANETARY_COMPUTER_LANDSAT_COLLECTION = (
+    "https://planetarycomputer.microsoft.com/api/stac/v1/collections/landsat-c2-l2"
+)
+PLANETARY_COMPUTER_LANDSAT_TOKEN_URL = (
+    "https://planetarycomputer.microsoft.com/api/sas/v1/token/landsateuwest/landsat-c2"
+)
+
+# Canais do raster de referência rio_cobertura_250m.npz.
+LANDCOVER_CHANNELS: tuple[str, ...] = (
+    "urban_fraction",
+    "tree_fraction",
+    "herbaceous_fraction",
+    "water_fraction",
+    "bare_fraction",
+    "other_fraction",
+    "ndvi_mean",
+    "ndvi_valid_fraction",
+    "wc_built_fraction",
+    "wc_tree_fraction",
+    "wc_water_fraction",
+)
+LANDCOVER_ATTRIBUTION = (
+    "Uso do Solo 2019 (data.rio / IPP, 1:10.000) · ESA WorldCover 2021 v200 (10 m, CC BY 4.0) · "
+    "Sentinel-2 L2A NDVI (Copernicus, Earth Search AWS)"
+)
+NDVI_WINDOW_DAYS = 365
+NDVI_DEFAULT_SCENES = 12
+
+# Covariável experimental na interpolação (Regression Kriging simplificado).
+COVARIATE_MODES: tuple[str, ...] = ("off", "urban", "ndvi", "both")
+COVARIATE_RIDGE_LAMBDA = 1.0
+COVARIATE_MAX_EFFECT_C = 4.0
+COVARIATE_SMOOTH_RADIUS_M = 500.0
+COVARIATE_MIN_REAL_STATIONS = 8
+COVARIATE_MIN_CITY_REAL_STATIONS = 3
+COVARIATE_MIN_STD: dict[str, float] = {"urban": 0.08, "ndvi": 0.05}
+COVARIATE_SIGNS: dict[str, int] = {"urban": 1, "ndvi": -1}
+COVARIATE_LABELS: dict[str, str] = {"urban": "cobertura urbana", "ndvi": "NDVI"}
+COVARIATE_CHANNELS: dict[str, str] = {"urban": "urban_fraction", "ndvi": "ndvi_mean"}
+
 REFERENCE_POINT = {
     "name": "Centro do Rio de Janeiro",
     "latitude": -22.9035,
@@ -115,6 +174,12 @@ class Settings(BaseSettings):
         default="fixed",
         validation_alias=AliasChoices("ILHAS_LAPSE_MODE", "LAPSE_MODE"),
     )
+    # Covariável experimental (cobertura urbana/NDVI) na interpolação: "off" mantém
+    # apenas altitude + IDW dos resíduos. Valores: off, urban, ndvi, both.
+    covariate_mode: str = Field(
+        default="off",
+        validation_alias=AliasChoices("ILHAS_COVARIATE_MODE", "COVARIATE_MODE"),
+    )
 
     # Cache bruto das fontes (minutos) e intervalo do refresh automático do servidor.
     cache_ttl_minutes: int = Field(
@@ -161,6 +226,34 @@ class Settings(BaseSettings):
     @property
     def dem_tiles_dir(self) -> Path:
         return self.raw_dir / "dem" / "skadi"
+
+    @property
+    def landcover_reference_file(self) -> Path:
+        return self.reference_dir / "rio_cobertura_250m.npz"
+
+    @property
+    def landcover_meta_file(self) -> Path:
+        return self.reference_dir / "rio_cobertura_250m_meta.json"
+
+    @property
+    def landcover_raw_dir(self) -> Path:
+        return self.raw_dir / "cobertura"
+
+    @property
+    def lst_reference_file(self) -> Path:
+        return self.reference_dir / "rio_lst_250m.npz"
+
+    @property
+    def lst_meta_file(self) -> Path:
+        return self.reference_dir / "rio_lst_250m_meta.json"
+
+    @property
+    def lst_validation_file(self) -> Path:
+        return self.reference_dir / "rio_lst_validation.json"
+
+    @property
+    def lst_raw_dir(self) -> Path:
+        return self.raw_dir / "lst"
 
 
 def bands_spec() -> list[dict]:

@@ -1,0 +1,15 @@
+{
+  "provider": "Landsat 8/9 Collection 2 Level-2 (USGS via Microsoft Planetary Computer)",
+  "scene_id": "LC09_L2SP_217076_20250216_02_T1",
+  "scene_datetime_utc": "2025-02-16T12:52:11.351001Z",
+  "scene_date_local": "2025-02-16",
+  "overpass_local_time": "09:52",
+  "cloud_cover": 0.37,
+  "platform": "landsat-9",
+  "valid_cell_fraction": 0.9859,
+  "water_excluded": true,
+  "reference_spacing_m": 250.0,
+  "crs_grid": "EPSG:31983",
+  "generated_at": "2026-12-27T22:29:15Z",
+  "note": "LST = temperatura de superfície (ST_B10, 30 m) convertida de Kelvin e agregada a 250 m; pixels com nuvem/sombra/neve (QA_PIXEL) e água foram mascarados."
+}

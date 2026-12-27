@@ -45,6 +45,7 @@ class GeoContext:
     boundary_wgs84: BaseGeometry
     boundary_utm: BaseGeometry
     bairros: list[tuple[str, BaseGeometry]]
+    bairro_properties: list[dict]
     bairro_tree: STRtree
     bounds_wgs84: tuple[float, float, float, float]
     boundary_geojson: dict
@@ -86,19 +87,50 @@ def load_geo_context(reference_dir: Path) -> GeoContext:
     if not boundary_wgs84.is_valid:
         boundary_wgs84 = shapely.make_valid(boundary_wgs84)
     bairros: list[tuple[str, BaseGeometry]] = []
+    bairro_properties: list[dict] = []
     for feature in bairros_fc["features"]:
         geom = shape(feature["geometry"])
         if not geom.is_valid:
             geom = shapely.make_valid(geom)
-        bairros.append((feature["properties"]["nome"], geom))
+        props = dict(feature.get("properties") or {})
+        bairros.append((props["nome"], geom))
+        bairro_properties.append(props)
 
     west, south, east, north = boundary_wgs84.bounds
     return GeoContext(
         boundary_wgs84=boundary_wgs84,
         boundary_utm=to_utm(boundary_wgs84),
         bairros=bairros,
+        bairro_properties=bairro_properties,
         bairro_tree=STRtree([geom for _, geom in bairros]),
         bounds_wgs84=(west, south, east, north),
         boundary_geojson=mun_fc,
         bairros_geojson=bairros_fc,
     )
+
+
+def assign_grid_to_bairros(
+    geo: GeoContext,
+    grid_x: np.ndarray,
+    grid_y: np.ndarray,
+    inside_mask: np.ndarray,
+) -> np.ndarray:
+    """Índice do bairro (na ordem de ``geo.bairros``) para cada célula dentro do município.
+
+    Retorna um vetor alinhado às células ``inside_mask`` (na ordem row-major de
+    ``grid_x[inside_mask]``); -1 quando o centro da célula não cai em nenhum bairro.
+    """
+    coords = np.column_stack([grid_x[inside_mask], grid_y[inside_mask]])
+    assignment = np.full(coords.shape[0], -1, dtype=np.int32)
+    if coords.shape[0] == 0:
+        return assignment
+    geoms_utm = [to_utm(geom) for _, geom in geo.bairros]
+    tree = STRtree(geoms_utm)
+    input_idx, tree_idx = tree.query(shapely.points(coords), predicate="intersects")
+    # Em empates de fronteira, mantém o primeiro bairro (ordem estável do arquivo).
+    order = np.argsort(input_idx, kind="stable")
+    for point_index, bairro_index in zip(input_idx[order], tree_idx[order], strict=True):
+        pi = int(point_index)
+        if assignment[pi] < 0:
+            assignment[pi] = int(bairro_index)
+    return assignment

@@ -26,6 +26,7 @@ SNAPSHOT_ARTIFACTS = {
     "surface.geojson": "application/geo+json",
     "surface-anomaly.geojson": "application/geo+json",
     "stations.geojson": "application/geo+json",
+    "bairros.json": "application/json",
 }
 NO_CACHE = {"Cache-Control": "no-cache"}
 

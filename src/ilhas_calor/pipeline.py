@@ -20,8 +20,21 @@ import shapely
 from .config import (
     ANOMALY_THRESHOLDS,
     BAND_THRESHOLDS,
+    COVARIATE_CHANNELS,
+    COVARIATE_LABELS,
+    COVARIATE_MAX_EFFECT_C,
+    COVARIATE_MIN_CITY_REAL_STATIONS,
+    COVARIATE_MIN_REAL_STATIONS,
+    COVARIATE_MIN_STD,
+    COVARIATE_RIDGE_LAMBDA,
+    COVARIATE_SIGNS,
     DEM_ATTRIBUTION,
+    EARTH_SEARCH_SENTINEL2_COLLECTION,
+    MAPBIOMAS_BRASIL_C10_URL,
+    PLANETARY_COMPUTER_LANDSAT_COLLECTION,
     SOUNDING_APPLY_WINDOW_HOURS,
+    USO_SOLO_2019_URL,
+    WORLDCOVER_2021_URL,
     Settings,
     anomaly_bands_spec,
     bands_spec,
@@ -33,9 +46,34 @@ from .dem import (
     elevation_for_points,
     load_reference_dem,
 )
-from .geo import CRS_UTM, TO_UTM, GeoContext, build_grid_axes, load_geo_context
+from .diagnostics import (
+    compute_bairro_stats,
+    compute_night_cooling,
+    correlations_for_bairros,
+    strata_for_grid,
+)
+from .geo import CRS_UTM, TO_UTM, GeoContext, assign_grid_to_bairros, build_grid_axes, load_geo_context
+from .landcover import (
+    LandcoverError,
+    LandcoverReference,
+    fill_nan_nearest,
+    landcover_for_grid,
+    load_landcover_summary,
+    load_reference_landcover,
+)
 from .models import Observation, observation_to_properties
 from .processing.contours import contour_bands, geometry_to_feature
+from .processing.covariate import (
+    CovariateError,
+    effect_at,
+    effect_grid,
+    fit_covariate_model,
+    loo_validation_covariate,
+    parse_covariate_mode,
+    sample_fields,
+    sign_problems,
+    smooth_covariates,
+)
 from .processing.idw import (
     idw_grid,
     loo_validation,
@@ -143,6 +181,41 @@ SOURCES = [
         "license": "CC BY 4.0",
         "note": "Limite municipal e bairros (Limites administrativos, camadas 0 e 4).",
     },
+    {
+        "id": "uso_solo_2019",
+        "name": "data.rio / IPP — Uso do Solo 2019 (1:10.000)",
+        "url": USO_SOLO_2019_URL,
+        "license": "Dados públicos da Prefeitura do Rio de Janeiro (data.rio / IPP)",
+        "note": "Polígonos de uso e cobertura da terra agregados em frações por célula de 250 m (urbano, arbóreo, herbáceo, água, solo exposto, outros). Fonte principal da covariável de cobertura.",
+    },
+    {
+        "id": "worldcover_2021",
+        "name": "ESA WorldCover 2021 v200 (10 m)",
+        "url": WORLDCOVER_2021_URL,
+        "license": "CC BY 4.0 (ESA WorldCover)",
+        "note": "Cobertura global de 2021 usada como conferência independente do uso do solo municipal e fallback das frações de cobertura.",
+    },
+    {
+        "id": "sentinel2_ndvi",
+        "name": "Sentinel-2 L2A — NDVI (Copernicus / Earth Search AWS)",
+        "url": EARTH_SEARCH_SENTINEL2_COLLECTION,
+        "license": "Copernicus Sentinel Data Terms (acesso aberto via Earth Search / AWS)",
+        "note": "NDVI (B04/B08, 20 m) por mediana de cenas de 12 meses com máscara SCL; representa o vigor da vegetação e diferencia arborização urbana.",
+    },
+    {
+        "id": "mapbiomas",
+        "name": "MapBiomas Brasil — Cobertura e Uso da Terra (C10)",
+        "url": MAPBIOMAS_BRASIL_C10_URL,
+        "license": "CC BY 4.0 (MapBiomas)",
+        "note": "Candidato inicial; o bucket público respondeu HTTP 403 para acesso anônimo em 27/12/2026 e não foi usado nesta versão. Ver docs/FONTES.md.",
+    },
+    {
+        "id": "landsat_lst",
+        "name": "Landsat 8/9 Collection 2 — LST (USGS / Planetary Computer)",
+        "url": PLANETARY_COMPUTER_LANDSAT_COLLECTION,
+        "license": "Dados públicos USGS (Landsat Collection 2 Level-2)",
+        "note": "Temperatura de superfície (ST_B10, 30 m) de cenas de verão sem nuvens, agregada à grade de 250 m para validação espacial independente (não entra no IDW).",
+    },
 ]
 
 DISCLAIMER = (
@@ -170,6 +243,7 @@ class BuildOptions:
     power: float | None = None
     lapse_rate_c_per_km: float | None = None
     lapse_mode: str | None = None
+    covariate_mode: str | None = None
     extra_warnings: list[str] = field(default_factory=list)
 
 
@@ -435,6 +509,130 @@ def _lapse_adjusted_grid(
     return mean_reduced - gamma * elevation_grid + residual_grid
 
 
+def _covariate_snapshot(
+    station_xy: np.ndarray,
+    station_z: np.ndarray,
+    values: np.ndarray,
+    real_mask: np.ndarray,
+    city_real_indices: list[int],
+    gamma_c_per_km: float,
+    terms: tuple[str, ...],
+    cov_fields: dict[str, np.ndarray],
+    xs: np.ndarray,
+    ys: np.ndarray,
+    elevation_grid: np.ndarray | None,
+    power: float,
+    baseline_loo: dict,
+    elevation_only_loo: dict,
+) -> tuple[np.ndarray | None, dict]:
+    """Tenta ajustar a covariável para um snapshot; devolve (grade, metadados).
+
+    Grade None significa fallback para o modelo apenas com altitude + IDW dos resíduos.
+    """
+    mode_label = "both" if terms == ("urban", "ndvi") else (terms[0] if terms else "off")
+    n_real = int(real_mask.sum())
+    n_city_real = len(city_real_indices)
+    meta: dict = {
+        "mode": mode_label,
+        "active": False,
+        "reason": None,
+        "n_real": n_real,
+        "n_city_real": n_city_real,
+        "terms": [],
+        "r2": None,
+        "loo_mae_c": None,
+        "elevation_only_mae_c": elevation_only_loo.get("mae_c"),
+        "pure_idw_mae_c": baseline_loo.get("mae_c"),
+        "effect_min_c": None,
+        "effect_max_c": None,
+        "effect_clipped": False,
+    }
+    if not terms:
+        return None, meta
+    if n_real < COVARIATE_MIN_REAL_STATIONS:
+        meta["reason"] = (
+            f"apenas {n_real} estação(ões) real(is); mínimo {COVARIATE_MIN_REAL_STATIONS} para ajustar a covariável"
+        )
+        return None, meta
+    if n_city_real < COVARIATE_MIN_CITY_REAL_STATIONS:
+        meta["reason"] = (
+            f"apenas {n_city_real} estação(ões) real(is) no município; mínimo {COVARIATE_MIN_CITY_REAL_STATIONS}"
+        )
+        return None, meta
+    station_features = sample_fields(station_xy, xs, ys, cov_fields, terms)
+    gamma = float(gamma_c_per_km) / 1000.0
+    reduced = values + gamma * station_z
+    try:
+        model = fit_covariate_model(
+            reduced[real_mask],
+            station_features[real_mask],
+            terms,
+            ridge_lambda=COVARIATE_RIDGE_LAMBDA,
+            min_std=COVARIATE_MIN_STD,
+        )
+    except CovariateError as exc:
+        meta["reason"] = str(exc)
+        return None, meta
+    problems = sign_problems(model, COVARIATE_SIGNS)
+    if problems:
+        meta["reason"] = "; ".join(problems)
+        return None, meta
+    loo = loo_validation_covariate(
+        station_xy,
+        station_z,
+        values,
+        station_features,
+        terms,
+        real_mask,
+        power=power,
+        lapse_rate_c_per_km=gamma_c_per_km,
+        evaluate_indices=city_real_indices,
+        ridge_lambda=COVARIATE_RIDGE_LAMBDA,
+        clip_c=COVARIATE_MAX_EFFECT_C,
+        min_std=COVARIATE_MIN_STD,
+    )
+    if loo.get("mae_c") is None:
+        meta["reason"] = "validação leave-one-out indisponível para a covariável"
+        return None, meta
+
+    raw_effect = effect_grid(cov_fields, model, clip_c=1e9) if cov_fields else np.zeros_like(values, dtype=float)
+    cov_effect = np.clip(raw_effect, -COVARIATE_MAX_EFFECT_C, COVARIATE_MAX_EFFECT_C)
+    station_effect = effect_at(station_features, model, clip_c=COVARIATE_MAX_EFFECT_C)
+    model_at_stations = model["intercept"] - gamma * station_z + station_effect
+    residuals = values - model_at_stations
+    elevation_term = elevation_grid if elevation_grid is not None else np.zeros_like(cov_effect)
+    grid = model["intercept"] - gamma * elevation_term + cov_effect + idw_grid(
+        xs, ys, station_xy, residuals, power=power
+    )
+    meta.update(
+        {
+            "active": True,
+            "terms": [
+                {
+                    "name": term["name"],
+                    "label": COVARIATE_LABELS.get(term["name"], term["name"]),
+                    "coef_per_unit": round(term["coef_per_unit"], 4),
+                    "coef_std": round(term["coef_std"], 4),
+                    "mean": round(term["mean"], 4),
+                    "std": round(term["std"], 4),
+                }
+                for term in model["terms"]
+            ],
+            "r2": model["r2"],
+            "loo_mae_c": loo.get("mae_c"),
+            "effect_min_c": round(float(cov_effect.min()), 2),
+            "effect_max_c": round(float(cov_effect.max()), 2),
+            "effect_clipped": bool(
+                np.any(raw_effect < -COVARIATE_MAX_EFFECT_C) or np.any(raw_effect > COVARIATE_MAX_EFFECT_C)
+            ),
+            "ridge_lambda": model["ridge_lambda"],
+            "smooth_radius_m": 500.0,
+            "loo": loo,
+        }
+    )
+    return grid, meta
+
+
 def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
     reference_dir = settings.reference_dir
     required = [
@@ -456,6 +654,12 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
         options.lapse_rate_c_per_km if options.lapse_rate_c_per_km is not None else settings.lapse_rate_c_per_km
     )
     lapse_mode = str(options.lapse_mode if options.lapse_mode is not None else settings.lapse_mode).strip().lower()
+    raw_covariate_mode = options.covariate_mode if options.covariate_mode is not None else settings.covariate_mode
+    try:
+        cov_terms = parse_covariate_mode(raw_covariate_mode)
+    except CovariateError as exc:
+        raise BuildError(str(exc)) from exc
+    covariate_mode_label = "both" if cov_terms == ("urban", "ndvi") else (cov_terms[0] if cov_terms else "off")
     all_warnings: list[str] = list(options.extra_warnings)
 
     logger.info("Coletando Alerta Rio (offline=%s)...", options.offline)
@@ -607,6 +811,42 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
     if default_gamma > 0 and (dem is None or elevation_grid is None):
         raise BuildError("Correção altimétrica ativa, mas o DEM de referência não pôde ser carregado.")
 
+    # Cobertura da terra: opcional; sem a referência, o mapa continua funcionando sem diagnóstico/covariável.
+    landcover_ref: LandcoverReference | None = None
+    landcover_on_grid: dict[str, np.ndarray] | None = None
+    if settings.landcover_reference_file.exists():
+        try:
+            landcover_ref = load_reference_landcover(settings)
+            landcover_on_grid = landcover_for_grid(landcover_ref, xs, ys)
+        except LandcoverError as exc:
+            all_warnings.append(f"Cobertura da terra indisponível: {exc}")
+    else:
+        all_warnings.append(
+            "Cobertura da terra não gerada (rode `uv run ilhas cobertura`); "
+            "diagnóstico por bairro, camadas temáticas e covariáveis ficam desativados."
+        )
+    landcover_summary = {"available": landcover_on_grid is not None}
+    if landcover_on_grid is not None:
+        summary = load_landcover_summary(settings)
+        if summary:
+            landcover_summary.update(summary)
+        elif landcover_ref is not None:
+            landcover_summary["source"] = landcover_ref.metadata.get("source")
+    cov_fields: dict[str, np.ndarray] | None = None
+    if landcover_on_grid is not None and cov_terms:
+        if not all(name in landcover_on_grid for name in (COVARIATE_CHANNELS[n] for n in cov_terms)):
+            all_warnings.append("Canais de cobertura ausentes para a covariável solicitada; usando apenas altitude.")
+        else:
+            raw_fields = {
+                name: fill_nan_nearest(landcover_on_grid[COVARIATE_CHANNELS[name]]) for name in cov_terms
+            }
+            cov_fields = smooth_covariates(raw_fields, cov_terms, spacing)
+    bairro_assignment: np.ndarray | None = None
+    if landcover_on_grid is not None:
+        bairro_assignment = assign_grid_to_bairros(geo, grid_x, grid_y, inside_mask)
+    bairro_payloads: dict[str, dict] = {}
+    diurnal_entries: list[dict] = []
+
     bands = bands_spec()
     anomaly_bands = anomaly_bands_spec()
     neighborhood_cache: dict[tuple[float, float], str | None] = {}
@@ -659,22 +899,12 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 sounding_gamma=sounding_gamma,
                 sounding_applicable=sounding_applicable,
             )
-            grid = _lapse_adjusted_grid(
-                xs, ys, station_xy, values, station_z, elevation_grid, power, gamma_used
-            )
-            city_mean_c = float(grid[inside_mask].mean())
-            anomaly_grid = grid - city_mean_c
-
-            contours = contour_bands(xs, ys, grid, BAND_THRESHOLDS, geo.boundary_utm)
-            anomaly_contours = contour_bands(xs, ys, anomaly_grid, ANOMALY_THRESHOLDS, geo.boundary_utm)
-
-            surface_values = grid[inside_mask]
-            anomaly_values = anomaly_grid[inside_mask]
             city_real_indices = [
                 index
                 for index, obs in enumerate(observations)
                 if not obs.is_demo and obs.station.role == "city"
             ]
+            real_mask = np.asarray([not obs.is_demo for obs in observations], dtype=bool)
             baseline = loo_validation(station_xy, values, power=power, evaluate_indices=city_real_indices)
             adjusted = loo_validation_lapse(
                 station_xy,
@@ -684,19 +914,114 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 lapse_rate_c_per_km=gamma_used,
                 evaluate_indices=city_real_indices,
             )
-            validation = {
-                **adjusted,
-                "baseline_mae_c": baseline["mae_c"],
-                "elevation_adjusted": gamma_used > 0,
+            cov_meta: dict = {
+                "mode": covariate_mode_label,
+                "active": False,
+                "reason": None,
+                "n_real": int(real_mask.sum()),
+                "n_city_real": len(city_real_indices),
+                "terms": [],
+                "r2": None,
+                "loo_mae_c": None,
+                "elevation_only_mae_c": adjusted.get("mae_c"),
+                "pure_idw_mae_c": baseline.get("mae_c"),
+                "effect_min_c": None,
+                "effect_max_c": None,
+                "effect_clipped": False,
             }
+            cov_grid: np.ndarray | None = None
+            if cov_terms:
+                if cov_fields is None:
+                    cov_meta["reason"] = "cobertura da terra indisponível ou canal ausente"
+                else:
+                    cov_grid, cov_meta = _covariate_snapshot(
+                        station_xy,
+                        station_z,
+                        values,
+                        real_mask,
+                        city_real_indices,
+                        gamma_used,
+                        cov_terms,
+                        cov_fields,
+                        xs,
+                        ys,
+                        elevation_grid,
+                        power,
+                        baseline,
+                        adjusted,
+                    )
+            if cov_grid is not None:
+                grid = cov_grid
+                cov_loo = cov_meta.get("loo") or {"mae_c": cov_meta.get("loo_mae_c")}
+                validation = {
+                    **cov_loo,
+                    "baseline_mae_c": baseline["mae_c"],
+                    "elevation_only_mae_c": adjusted["mae_c"],
+                    "covariate_mae_c": cov_meta.get("loo_mae_c"),
+                    "elevation_adjusted": gamma_used > 0,
+                    "covariate_adjusted": True,
+                }
+            else:
+                grid = _lapse_adjusted_grid(
+                    xs, ys, station_xy, values, station_z, elevation_grid, power, gamma_used
+                )
+                validation = {
+                    **adjusted,
+                    "baseline_mae_c": baseline["mae_c"],
+                    "elevation_only_mae_c": adjusted["mae_c"],
+                    "covariate_mae_c": None,
+                    "elevation_adjusted": gamma_used > 0,
+                    "covariate_adjusted": False,
+                }
+            city_mean_c = float(grid[inside_mask].mean())
+            anomaly_grid = grid - city_mean_c
+
+            snapshot_id = snapshot_time_id(ref_local)
+            round_trip = to_utc(ref_local).isoformat(timespec="seconds").replace("+00:00", "Z")
+            if landcover_on_grid is not None and bairro_assignment is not None:
+                bairros_stats = compute_bairro_stats(
+                    bairro_assignment,
+                    inside_mask,
+                    grid,
+                    anomaly_grid,
+                    elevation_grid,
+                    landcover_on_grid,
+                    geo,
+                    spacing,
+                )
+                bairro_payloads[snapshot_id] = {
+                    "snapshot_id": snapshot_id,
+                    "reference_time": local_iso(ref_local),
+                    "reference_time_utc": round_trip,
+                    "label_time": ref_local.strftime("%H:%M"),
+                    "label_date": ref_local.strftime("%d/%m/%Y"),
+                    "city_mean_c": round(city_mean_c, 2),
+                    "correlations": correlations_for_bairros(bairros_stats),
+                    "strata": strata_for_grid(
+                        inside_mask, grid, anomaly_grid, landcover_on_grid, spacing
+                    ),
+                    "bairros": bairros_stats,
+                }
+                diurnal_entries.append(
+                    {
+                        "local_date": ref_local.date().isoformat(),
+                        "hour": ref_local.hour,
+                        "label_time": ref_local.strftime("%H:%M"),
+                        "bairros": bairros_stats,
+                    }
+                )
+
+            contours = contour_bands(xs, ys, grid, BAND_THRESHOLDS, geo.boundary_utm)
+            anomaly_contours = contour_bands(xs, ys, anomaly_grid, ANOMALY_THRESHOLDS, geo.boundary_utm)
+
+            surface_values = grid[inside_mask]
+            anomaly_values = anomaly_grid[inside_mask]
             distances = nearest_distance_km(inside_xy, station_xy)
             max_distance_km = round(float(distances.max()), 2)
             mean_distance_km = round(float(distances.mean()), 2)
 
-            snapshot_id = snapshot_time_id(ref_local)
             snapshot_dir = tmp_root / "snapshots" / snapshot_id
             snapshot_dir.mkdir(parents=True, exist_ok=True)
-            round_trip = to_utc(ref_local).isoformat(timespec="seconds").replace("+00:00", "Z")
 
             _write_json(
                 snapshot_dir / "surface.geojson",
@@ -822,9 +1147,25 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 "surface_url": f"snapshots/{snapshot_id}/surface.geojson",
                 "anomaly_surface_url": f"snapshots/{snapshot_id}/surface-anomaly.geojson",
                 "stations_url": f"snapshots/{snapshot_id}/stations.geojson",
+                "bairros_url": (
+                    f"snapshots/{snapshot_id}/bairros.json" if snapshot_id in bairro_payloads else None
+                ),
+                "diagnostics": (
+                    {
+                        "correlations": bairro_payloads[snapshot_id]["correlations"],
+                        "strata": bairro_payloads[snapshot_id]["strata"],
+                        "bairros_count": len(bairro_payloads[snapshot_id]["bairros"]),
+                    }
+                    if snapshot_id in bairro_payloads
+                    else None
+                ),
+                "covariate": cov_meta,
             }
             manifest_snapshots.append(metadata)
 
+        night_cooling = compute_night_cooling(diurnal_entries)
+        for bairro_snapshot_id, payload in bairro_payloads.items():
+            _write_json(tmp_root / "snapshots" / bairro_snapshot_id / "bairros.json", payload)
         _write_json(tmp_root / "bairros.geojson", geo.bairros_geojson)
         _write_json(tmp_root / "municipio.geojson", geo.boundary_geojson)
 
@@ -832,6 +1173,15 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
         center = [round((bounds[0] + bounds[2]) / 2, 6), round((bounds[1] + bounds[3]) / 2, 6)]
         generated_at = datetime.now(tz=UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
         elevation_meta = dem.metadata if dem is not None else {}
+        active_covariate_count = sum(
+            1 for snap in manifest_snapshots if (snap.get("covariate") or {}).get("active")
+        )
+        lst_validation = None
+        if settings.lst_validation_file.exists():
+            try:
+                lst_validation = orjson.loads(settings.lst_validation_file.read_bytes())
+            except orjson.JSONDecodeError:
+                lst_validation = None
         manifest = {
             "schema_version": 2,
             "generated_at": generated_at,
@@ -843,17 +1193,31 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
             },
             "units": "°C",
             "interpolation": {
-                "method": "IDW + lapse rate" if default_gamma > 0 else "IDW",
-                "name": "Inverse Distance Weighting com correção altimétrica",
+                "method": (
+                    "IDW + lapse rate + covariável"
+                    if active_covariate_count
+                    else ("IDW + lapse rate" if default_gamma > 0 else "IDW")
+                ),
+                "name": (
+                    "Inverse Distance Weighting com correção altimétrica"
+                    + (" e covariável de cobertura (experimental)" if cov_terms else "")
+                ),
                 "power": power,
                 "grid_spacing_m": spacing,
                 "crs": CRS_UTM,
                 "min_stations_for_surface": settings.min_stations_for_surface,
                 "bands_thresholds_c": list(BAND_THRESHOLDS),
                 "clip": "limite municipal do Rio de Janeiro",
+                "covariate_mode": covariate_mode_label,
                 "validation": (
                     "leave-one-out nas estações reais do município; INMET/METAR de borda e sensores "
                     "de demonstração permanecem na previsão, mas não entram nas métricas"
+                    + (
+                        "; a covariável é reajustada em cada dobra sem a estação avaliada e usa "
+                        "apenas estações reais"
+                        if cov_terms
+                        else ""
+                    )
                 ),
             },
             "elevation": {
@@ -879,6 +1243,24 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 "baseline": "mean_area_weighted_surface_c",
                 "description": ANOMALY_DESCRIPTION,
             },
+            "landcover": landcover_summary,
+            "covariate": {
+                "mode": covariate_mode_label,
+                "default": "off",
+                "available": landcover_on_grid is not None,
+                "active_snapshots": active_covariate_count,
+                "total_snapshots": len(manifest_snapshots),
+                "ridge_lambda": COVARIATE_RIDGE_LAMBDA,
+                "max_effect_c": COVARIATE_MAX_EFFECT_C,
+                "smooth_radius_m": 500.0,
+                "min_real_stations": COVARIATE_MIN_REAL_STATIONS,
+                "note": (
+                    "Covariável experimental: T(x) = α − Γ·z(x) + Σ β·f(x) + IDW(resíduos). "
+                    "O ajuste usa apenas estações reais (nunca sensores de demonstração), com "
+                    "covariáveis padronizadas em buffer de 500 m e regularização ridge. "
+                    "Sem estações suficientes ou com sinal incoerente, cai no modelo apenas com altitude."
+                ),
+            },
             "bands": bands,
             "snapshots": manifest_snapshots,
             "latest_snapshot_id": manifest_snapshots[-1]["id"],
@@ -893,6 +1275,15 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                     },
                 },
                 "sounding": sounding,
+                "diagnostics": {
+                    "available": landcover_on_grid is not None,
+                    "night_cooling": night_cooling,
+                    "note": (
+                        "Diagnóstico por bairro (médias de células de 250 m) e correlações descritivas "
+                        "entre anomalia e cobertura da terra; não altera o IDW."
+                    ),
+                },
+                "lst_validation": lst_validation,
             },
             "sources": SOURCES,
             "build": {
