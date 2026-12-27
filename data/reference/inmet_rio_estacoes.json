@@ -1,0 +1,68 @@
+[
+  {
+    "id": "inmet-A652",
+    "operator_id": "A652",
+    "name": "Rio de Janeiro – Forte de Copacabana",
+    "latitude": -22.988333,
+    "longitude": -43.190556,
+    "elevation_m": 25.59,
+    "status": "Operante",
+    "source": "inmet",
+    "role": "city"
+  },
+  {
+    "id": "inmet-A636",
+    "operator_id": "A636",
+    "name": "Rio de Janeiro – Jacarepaguá",
+    "latitude": -22.94,
+    "longitude": -43.402778,
+    "elevation_m": 20.0,
+    "status": "Operante",
+    "source": "inmet",
+    "role": "city"
+  },
+  {
+    "id": "inmet-A621",
+    "operator_id": "A621",
+    "name": "Rio de Janeiro – Vila Militar",
+    "latitude": -22.861389,
+    "longitude": -43.411389,
+    "elevation_m": 30.43,
+    "status": "Operante",
+    "source": "inmet",
+    "role": "city"
+  },
+  {
+    "id": "inmet-A602",
+    "operator_id": "A602",
+    "name": "Rio de Janeiro – Marambaia",
+    "latitude": -23.050278,
+    "longitude": -43.595556,
+    "elevation_m": 12.0,
+    "status": "Operante",
+    "source": "inmet",
+    "role": "city"
+  },
+  {
+    "id": "inmet-A603",
+    "operator_id": "A603",
+    "name": "Duque de Caxias – Xerém",
+    "latitude": -22.58972221,
+    "longitude": -43.28222221,
+    "elevation_m": 22.0,
+    "status": "Operante",
+    "source": "inmet",
+    "role": "border"
+  },
+  {
+    "id": "inmet-A601",
+    "operator_id": "A601",
+    "name": "Seropédica – Ecologia Agrícola",
+    "latitude": -22.75777777,
+    "longitude": -43.68472221,
+    "elevation_m": 35.0,
+    "status": "Operante",
+    "source": "inmet",
+    "role": "border"
+  }
+]

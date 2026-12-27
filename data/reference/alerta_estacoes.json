@@ -1,0 +1,332 @@
+[
+  {
+    "id": "alerta-1",
+    "operator_id": "1",
+    "name": "Vidigal",
+    "latitude": -22.9925,
+    "longitude": -43.23306,
+    "address": "Av. Niemeyer, 121",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-2",
+    "operator_id": "2",
+    "name": "Urca",
+    "latitude": -22.95583,
+    "longitude": -43.16667,
+    "address": "Av. Pasteur, 35",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-3",
+    "operator_id": "3",
+    "name": "Rocinha",
+    "latitude": -22.98583,
+    "longitude": -43.245,
+    "address": "Estrada da Gávea, 242",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-4",
+    "operator_id": "4",
+    "name": "Tijuca",
+    "latitude": -22.93194,
+    "longitude": -43.22167,
+    "address": "Estrada do Sumaré, 670",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-5",
+    "operator_id": "5",
+    "name": "Santa Teresa",
+    "latitude": -22.93167,
+    "longitude": -43.19639,
+    "address": "Rua Almirante Alexandrino, 1761",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-6",
+    "operator_id": "6",
+    "name": "Copacabana",
+    "latitude": -22.98639,
+    "longitude": -43.18944,
+    "address": "Av. Atlântica, 4240",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-7",
+    "operator_id": "7",
+    "name": "Grajaú",
+    "latitude": -22.92222,
+    "longitude": -43.2675,
+    "address": "Rua Professor Valadares, 262",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-8",
+    "operator_id": "8",
+    "name": "Ilha do Governador",
+    "latitude": -22.81806,
+    "longitude": -43.21028,
+    "address": "Rua Orestes Barbosa, 229",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-9",
+    "operator_id": "9",
+    "name": "Penha",
+    "latitude": -22.84444,
+    "longitude": -43.27528,
+    "address": "Largo da Penha, 19",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-10",
+    "operator_id": "10",
+    "name": "Madureira",
+    "latitude": -22.87333,
+    "longitude": -43.33889,
+    "address": "Largo da Penha, 19",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-11",
+    "operator_id": "11",
+    "name": "Irajá",
+    "latitude": -22.82694,
+    "longitude": -43.33694,
+    "address": "Av. Brasil, 19001",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-12",
+    "operator_id": "12",
+    "name": "Bangu",
+    "latitude": -22.88028,
+    "longitude": -43.46583,
+    "address": "Rua Fonseca, 534",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-13",
+    "operator_id": "13",
+    "name": "Piedade",
+    "latitude": -22.89182,
+    "longitude": -43.31005,
+    "address": "Rua da Capela,96",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-14",
+    "operator_id": "14",
+    "name": "Jacarepaguá/Tanque",
+    "latitude": -22.9125,
+    "longitude": -43.36472,
+    "address": "Rua Godofredo Viana, 64",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-15",
+    "operator_id": "15",
+    "name": "Saúde",
+    "latitude": -22.89606,
+    "longitude": -43.18786,
+    "address": "Rua Sacadura Cabral, 178",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-16",
+    "operator_id": "16",
+    "name": "Jardim Botânico",
+    "latitude": -22.97278,
+    "longitude": -43.22389,
+    "address": "Rua Jardim Botânico, 1003",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-17",
+    "operator_id": "17",
+    "name": "Barra/Itanhangá",
+    "latitude": -23.00849,
+    "longitude": -43.29965,
+    "address": "Rua Major Rolinda da Silva, 65",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-18",
+    "operator_id": "18",
+    "name": "Jacarepaguá/Cidade de Deus",
+    "latitude": -22.94556,
+    "longitude": -43.36278,
+    "address": "Estrada Mal. Salazar de Moraes, 1409",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-19",
+    "operator_id": "19",
+    "name": "Barra/Riocentro",
+    "latitude": -22.98129,
+    "longitude": -43.40508,
+    "address": "Av. Salvador Allende, S/N",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-20",
+    "operator_id": "20",
+    "name": "Guaratiba",
+    "latitude": -23.05028,
+    "longitude": -43.59472,
+    "address": "Estrada Barra de Guaratiba, 9140",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-21",
+    "operator_id": "21",
+    "name": "Estrada Grajaú/Jacarepaguá",
+    "latitude": -22.92556,
+    "longitude": -43.31583,
+    "address": "Avenida Menezes Cortes, 3245",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-22",
+    "operator_id": "22",
+    "name": "Santa Cruz",
+    "latitude": -22.90944,
+    "longitude": -43.68444,
+    "address": "Praça Ruão s/nº",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-23",
+    "operator_id": "23",
+    "name": "Grande Méier",
+    "latitude": -22.89056,
+    "longitude": -43.27806,
+    "address": "Rua Tenente França, 141",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-24",
+    "operator_id": "24",
+    "name": "Anchieta",
+    "latitude": -22.82694,
+    "longitude": -43.40333,
+    "address": "Rua Antúria, 31",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-25",
+    "operator_id": "25",
+    "name": "Grota Funda",
+    "latitude": -23.01444,
+    "longitude": -43.52139,
+    "address": "Avenida das Américas, 459",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-26",
+    "operator_id": "26",
+    "name": "Campo Grande",
+    "latitude": -22.90361,
+    "longitude": -43.56194,
+    "address": "Rua Eng. Trindade, 229",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-27",
+    "operator_id": "27",
+    "name": "Sepetiba",
+    "latitude": -22.96889,
+    "longitude": -43.71167,
+    "address": "Rua do Império s/n",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-28",
+    "operator_id": "28",
+    "name": "Alto da Boa Vista",
+    "latitude": -22.96583,
+    "longitude": -43.27833,
+    "address": "Rua Boa Vista, 196",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-29",
+    "operator_id": "29",
+    "name": "Av. Brasil/Mendanha",
+    "latitude": -22.85694,
+    "longitude": -43.54111,
+    "address": "Estrada do Mendanha, 4842",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-30",
+    "operator_id": "30",
+    "name": "Recreio dos Bandeirantes",
+    "latitude": -23.01,
+    "longitude": -43.44056,
+    "address": "Avenida Baltazar da Silveira, 335",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-31",
+    "operator_id": "31",
+    "name": "Laranjeiras",
+    "latitude": -22.94056,
+    "longitude": -43.1875,
+    "address": "Rua Cardoso Junior, 479",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-32",
+    "operator_id": "32",
+    "name": "São Cristóvão",
+    "latitude": -22.89667,
+    "longitude": -43.22167,
+    "address": "Campo de São Cristóvão, 268",
+    "has_temperature_sensor": true,
+    "source": "alerta_rio"
+  },
+  {
+    "id": "alerta-33",
+    "operator_id": "33",
+    "name": "Tijuca/Muda",
+    "latitude": -22.93278,
+    "longitude": -43.24333,
+    "address": "Praça Xavier de Brito",
+    "has_temperature_sensor": false,
+    "source": "alerta_rio"
+  }
+]

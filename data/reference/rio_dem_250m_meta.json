@@ -1,0 +1,22 @@
+{
+  "source": "SRTM / Skadi Terrain Tiles (Mapzen) via AWS Open Data",
+  "url": "https://s3.amazonaws.com/elevation-tiles-prod/skadi/",
+  "attribution": "SRTM / Skadi Terrain Tiles (Mapzen) via AWS Open Data · https://registry.opendata.aws/terrain-tiles/ · tiles: S23W043, S23W044, S24W043, S24W044",
+  "tiles": [
+    "S23W043",
+    "S23W044",
+    "S24W043",
+    "S24W044"
+  ],
+  "reference_spacing_m": 250.0,
+  "crs_grid": "EPSG:31983",
+  "grid_shape": [
+    153,
+    292
+  ],
+  "elevation_min_m": 0.0,
+  "elevation_max_m": 982.8,
+  "file_sha256": "d87269841b5d16e19cfedd5b8a5a23fbb90d62dafed49b8b278dba2b86841a20",
+  "generated_at": "2026-12-27T20:15:46Z",
+  "note": "Raster de referência alinhado à grade IDW; reamostrado bilinearmente para outros espaçamentos."
+}

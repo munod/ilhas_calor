@@ -1,0 +1,57 @@
+[
+  {
+    "id": "metar-SBGL",
+    "operator_id": "SBGL",
+    "icao": "SBGL",
+    "name": "Aeroporto Galeão — METAR",
+    "latitude": -22.81,
+    "longitude": -43.2506,
+    "region": "Ilha do Governador",
+    "source": "metar",
+    "role": "city"
+  },
+  {
+    "id": "metar-SBRJ",
+    "operator_id": "SBRJ",
+    "icao": "SBRJ",
+    "name": "Aeroporto Santos Dumont — METAR",
+    "latitude": -22.9105,
+    "longitude": -43.1631,
+    "region": "Centro / Baía de Guanabara",
+    "source": "metar",
+    "role": "city"
+  },
+  {
+    "id": "metar-SBJR",
+    "operator_id": "SBJR",
+    "icao": "SBJR",
+    "name": "Aeroporto de Jacarepaguá — METAR",
+    "latitude": -22.9875,
+    "longitude": -43.37,
+    "region": "Barra da Tijuca / Jacarepaguá",
+    "source": "metar",
+    "role": "city"
+  },
+  {
+    "id": "metar-SBSC",
+    "operator_id": "SBSC",
+    "icao": "SBSC",
+    "name": "Base Aérea de Santa Cruz — METAR",
+    "latitude": -22.9322,
+    "longitude": -43.7192,
+    "region": "Santa Cruz",
+    "source": "metar",
+    "role": "city"
+  },
+  {
+    "id": "metar-SBAF",
+    "operator_id": "SBAF",
+    "icao": "SBAF",
+    "name": "Campo dos Afonsos — METAR",
+    "latitude": -22.875,
+    "longitude": -43.3847,
+    "region": "Sulacap / Marechal Hermes",
+    "source": "metar",
+    "role": "city"
+  }
+]

@@ -1,0 +1,309 @@
+<!doctype html>
+<html lang="pt-BR">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="theme-color" content="#070d16" />
+    <meta
+      name="description"
+      content="Mapa interativo das ilhas de calor do Rio de Janeiro: temperatura do ar interpolada por IDW, faixas térmicas e estações em tempo quase real."
+    />
+    <title>Ilhas de Calor · Rio de Janeiro</title>
+    <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Manrope:wght@400;500;600;700;800&display=swap"
+      rel="stylesheet"
+    />
+  </head>
+  <body>
+    <div id="app">
+      <div class="map-stage">
+        <div
+          id="map"
+          role="application"
+          aria-label="Mapa interativo da temperatura do ar no município do Rio de Janeiro"
+        ></div>
+        <div class="map-shade" aria-hidden="true"></div>
+
+        <header class="mobile-brand" id="mobile-brand">
+          <div class="brand">
+            <div class="brand-mark" aria-hidden="true">
+              <svg viewBox="0 0 44 44" role="presentation">
+                <defs>
+                  <linearGradient id="mark-bg-m" x1="0" y1="0" x2="1" y2="1">
+                    <stop offset="0" stop-color="#15243a" />
+                    <stop offset="1" stop-color="#0b1320" />
+                  </linearGradient>
+                  <linearGradient id="mark-heat-m" x1="0" y1="1" x2="1" y2="0">
+                    <stop offset="0" stop-color="#5eead4" />
+                    <stop offset="0.55" stop-color="#ffb020" />
+                    <stop offset="1" stop-color="#ff5a36" />
+                  </linearGradient>
+                </defs>
+                <rect x="1" y="1" width="42" height="42" rx="13" fill="url(#mark-bg-m)" stroke="rgba(255,255,255,.16)" />
+                <path d="M9 27c3.2-8.5 9.3-13.2 17.4-13.2 3 0 5.6.7 7.7 2.1" stroke="url(#mark-heat-m)" stroke-width="2.4" fill="none" stroke-linecap="round" />
+                <path d="M12.5 30.5c3-6 7.8-9.3 14.3-9.6 2.2-.1 4.4.3 6.3 1.2" stroke="url(#mark-heat-m)" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".82" />
+                <path d="M17.5 33c2.2-3.4 5.2-5 9-5 1.4 0 2.7.2 3.8.6" stroke="url(#mark-heat-m)" stroke-width="2" fill="none" stroke-linecap="round" opacity=".6" />
+                <circle cx="30" cy="15.5" r="2.8" fill="#ffb020" />
+              </svg>
+            </div>
+            <div class="brand-copy">
+              <h1>Ilhas de calor</h1>
+              <p>Rio de Janeiro</p>
+            </div>
+          </div>
+          <button class="glass-btn glass-btn--compact" type="button" data-open-about aria-label="Fontes e método">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.4" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M10 9v5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="10" cy="6.2" r="1" fill="currentColor" /></svg>
+          </button>
+        </header>
+
+        <div class="map-top-actions">
+          <button class="glass-btn" type="button" data-open-about>
+            <svg viewBox="0 0 20 20" aria-hidden="true"><circle cx="10" cy="10" r="7.4" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M10 9v5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="10" cy="6.2" r="1" fill="currentColor" /></svg>
+            <span>Fontes e método</span>
+          </button>
+        </div>
+
+        <div class="map-hint" aria-hidden="true">
+          <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M6.2 3.6l8.4 5.2-3.9.9-1.5 3.8-3-9.9z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /></svg>
+          Clique nas faixas ou estações para ver detalhes
+        </div>
+
+        <aside class="panel" id="panel" aria-label="Painel de dados e controles do mapa">
+          <div class="panel-progress" id="panel-progress" aria-hidden="true"></div>
+          <div class="panel-inner">
+            <header class="brand panel-brand">
+              <div class="brand-mark" aria-hidden="true">
+                <svg viewBox="0 0 44 44" role="presentation">
+                  <defs>
+                    <linearGradient id="mark-bg" x1="0" y1="0" x2="1" y2="1">
+                      <stop offset="0" stop-color="#16263d" />
+                      <stop offset="1" stop-color="#0b1320" />
+                    </linearGradient>
+                    <linearGradient id="mark-heat" x1="0" y1="1" x2="1" y2="0">
+                      <stop offset="0" stop-color="#5eead4" />
+                      <stop offset="0.55" stop-color="#ffb020" />
+                      <stop offset="1" stop-color="#ff5a36" />
+                    </linearGradient>
+                  </defs>
+                  <rect x="1" y="1" width="42" height="42" rx="13" fill="url(#mark-bg)" stroke="rgba(255,255,255,.16)" />
+                  <path d="M9 27c3.2-8.5 9.3-13.2 17.4-13.2 3 0 5.6.7 7.7 2.1" stroke="url(#mark-heat)" stroke-width="2.4" fill="none" stroke-linecap="round" />
+                  <path d="M12.5 30.5c3-6 7.8-9.3 14.3-9.6 2.2-.1 4.4.3 6.3 1.2" stroke="url(#mark-heat)" stroke-width="2.2" fill="none" stroke-linecap="round" opacity=".82" />
+                  <path d="M17.5 33c2.2-3.4 5.2-5 9-5 1.4 0 2.7.2 3.8.6" stroke="url(#mark-heat)" stroke-width="2" fill="none" stroke-linecap="round" opacity=".6" />
+                  <circle cx="30" cy="15.5" r="2.8" fill="#ffb020" />
+                </svg>
+              </div>
+              <div class="brand-copy">
+                <span class="eyebrow">Observatório urbano · Rio de Janeiro</span>
+                <h1>Ilhas de calor</h1>
+                <p>Temperatura do ar estimada por IDW</p>
+              </div>
+            </header>
+
+            <div class="demo-banner" id="demo-banner" hidden>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2.6l7.3 12.7a1.2 1.2 0 01-1 1.8H3.7a1.2 1.2 0 01-1-1.8L10 2.6z" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linejoin="round" /><path d="M10 7.4v4.3" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" /><circle cx="10" cy="14.2" r=".95" fill="currentColor" /></svg>
+              <div>
+                <strong id="demo-title">Modo demonstração ativo</strong>
+                <p id="demo-text">Alguns pontos são sensores sintéticos para completar a malha de 12 a 15 pontos.</p>
+              </div>
+            </div>
+
+            <section class="time-card" aria-labelledby="time-heading">
+              <div class="section-head">
+                <h2 class="kicker" id="time-heading">Horário de referência</h2>
+                <span class="chip" id="freshness-chip"><span class="chip-dot"></span><span id="freshness-label">—</span></span>
+              </div>
+              <div class="time-main">
+                <div class="time-display">
+                  <div class="time-value" id="ref-time">--:--</div>
+                  <div class="time-date" id="ref-date">Carregando dados…</div>
+                </div>
+                <div class="transport" role="group" aria-label="Navegação entre horários">
+                  <button class="icon-btn" id="prev-btn" type="button" aria-label="Horário anterior" title="Horário anterior">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M12.5 4.5L7 10l5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                  </button>
+                  <button class="icon-btn play-btn" id="play-btn" type="button" aria-label="Reproduzir sequência de horários" title="Reproduzir sequência">
+                    <svg class="icon-play" viewBox="0 0 20 20" aria-hidden="true"><path d="M7 4.6l8 5.4-8 5.4V4.6z" fill="currentColor" /></svg>
+                    <svg class="icon-pause" viewBox="0 0 20 20" aria-hidden="true"><rect x="5.5" y="4.5" width="3.2" height="11" rx="1" fill="currentColor" /><rect x="11.3" y="4.5" width="3.2" height="11" rx="1" fill="currentColor" /></svg>
+                  </button>
+                  <button class="icon-btn" id="next-btn" type="button" aria-label="Próximo horário" title="Próximo horário">
+                    <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M7.5 4.5L13 10l-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" /></svg>
+                  </button>
+                </div>
+              </div>
+              <div class="slider-wrap">
+                <input type="range" id="time-slider" min="0" max="0" step="1" value="0" aria-label="Selecionar horário de referência" />
+                <div class="slider-meta">
+                  <span id="time-start">—</span>
+                  <span id="time-count">—</span>
+                  <span id="time-end">—</span>
+                </div>
+              </div>
+            </section>
+
+            <div class="mode-switch" role="group" aria-label="Modo de visualização do mapa">
+              <button class="mode-btn is-active" id="mode-absolute" type="button" data-mode="absolute" aria-pressed="true">
+                <span class="mode-icon" aria-hidden="true">°C</span>
+                Temperatura absoluta
+              </button>
+              <button class="mode-btn" id="mode-anomaly" type="button" data-mode="anomaly" aria-pressed="false">
+                <span class="mode-icon" aria-hidden="true">Δ</span>
+                Anomalia
+              </button>
+            </div>
+
+            <section class="stats-grid" aria-label="Indicadores do horário selecionado">
+              <article class="stat-card">
+                <span class="stat-label">Pontos no município</span>
+                <strong class="stat-value" id="stat-stations">—</strong>
+                <span class="stat-sub" id="stat-stations-sub">—</span>
+              </article>
+              <article class="stat-card" id="second-stat-card">
+                <span class="stat-label" id="stat-second-label">Amplitude observada</span>
+                <strong class="stat-value" id="stat-amplitude">—</strong>
+                <span class="stat-sub" id="stat-amplitude-sub">—</span>
+              </article>
+              <article class="stat-card">
+                <span class="stat-label" id="stat-third-label">Faixa dominante</span>
+                <strong class="stat-value stat-value--band"><span class="stat-dot" id="stat-band-dot"></span><span id="stat-band">—</span></strong>
+                <span class="stat-sub" id="stat-band-sub">—</span>
+              </article>
+              <article class="stat-card" id="coverage-card">
+                <span class="stat-label">Cobertura máx.</span>
+                <strong class="stat-value" id="stat-coverage">—</strong>
+                <span class="stat-sub" id="stat-coverage-sub">até a estação mais próxima</span>
+              </article>
+            </section>
+
+            <section class="legend-section" aria-labelledby="legend-heading">
+              <div class="section-head">
+                <h2 class="kicker" id="legend-heading">Faixas térmicas</h2>
+                <span class="unit" id="legend-unit">°C · temperatura do ar</span>
+              </div>
+              <div id="legend" class="legend-grid" role="list" aria-label="Legenda de faixas térmicas"></div>
+            </section>
+
+            <section class="layers-section" aria-label="Camadas do mapa">
+              <label class="toggle">
+                <span class="toggle-label"><span class="toggle-swatch toggle-swatch--station"></span>Estações</span>
+                <input type="checkbox" id="toggle-stations" checked />
+                <span class="toggle-track" aria-hidden="true"></span>
+              </label>
+              <label class="toggle">
+                <span class="toggle-label"><span class="toggle-swatch toggle-swatch--bairro"></span>Bairros</span>
+                <input type="checkbox" id="toggle-bairros" />
+                <span class="toggle-track" aria-hidden="true"></span>
+              </label>
+            </section>
+
+            <div class="model-ref" id="model-ref" hidden>
+              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13.5c2.2-4.5 5-6.8 8.4-6.8 2.3 0 4.1.8 5.6 2.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><circle cx="14.5" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M3 16.5h14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity=".5" /></svg>
+              <div>
+                <span class="kicker">Modelo de referência</span>
+                <p><span id="model-ref-name">Open-Meteo · Centro</span> <strong id="model-ref-value">—</strong></p>
+                <small>Não entra no IDW; serve apenas como comparação.</small>
+              </div>
+            </div>
+
+            <footer class="panel-footer">
+              <p class="method-line" id="method-line">IDW + lapse 6,5 °C/km · grade de 250 m · EPSG:31983</p>
+              <p class="source-line">Alerta Rio · METAR · INMET · Open-Meteo · SRTM · data.rio</p>
+              <button class="text-btn" type="button" data-open-about>
+                Ver fontes, método e limitações
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 10h11M11 5.5l4.5 4.5-4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
+              </button>
+            </footer>
+          </div>
+        </aside>
+      </div>
+
+      <dialog id="about-dialog" class="about-dialog" aria-labelledby="about-title">
+        <div class="dialog-head">
+          <div>
+            <span class="kicker">Transparência</span>
+            <h2 id="about-title">Fontes e método</h2>
+          </div>
+          <button class="icon-btn" id="close-about" type="button" aria-label="Fechar janela de fontes e método">
+            <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" /></svg>
+          </button>
+        </div>
+        <div class="dialog-body">
+          <section>
+            <h3>Como o mapa é calculado</h3>
+            <p>
+              Cada horário reúne as estações com leitura válida e aplica o método
+              <strong>IDW (Inverse Distance Weighting)</strong> sobre uma grade regular de
+              <span id="about-grid">250 m</span> no sistema <span id="about-crs">EPSG:31983</span> (UTM 23S).
+              Antes de interpolar, a temperatura é corrigida pela altitude com um modelo digital de elevação
+              (SRTM/Skadi). As faixas resultantes são recortadas pelo limite do município do Rio de Janeiro.
+            </p>
+            <div class="formula" aria-label="Fórmulas do IDW e da correção altimétrica">
+              <span>T(x) = T̄<sub>S</sub> − Γ·z(x) + Σ w<sub>i</sub> r<sub>i</sub> / Σ w<sub>i</sub></span>
+              <span>S<sub>i</sub> = T<sub>i</sub> + Γ·z<sub>i</sub></span>
+              <span>w<sub>i</sub> = 1 / d<sub>i</sub><sup>p</sup></span>
+            </div>
+            <p id="about-lapse-detail">—</p>
+            <p id="about-anomaly-detail">—</p>
+            <p id="about-method-detail">—</p>
+          </section>
+          <section>
+            <h3>O que o mapa mostra — e o que não mostra</h3>
+            <ul class="plain-list">
+              <li>É <strong>temperatura do ar</strong> estimada a partir de estações pontuais, não temperatura de superfície por satélite.</li>
+              <li>A correção altimétrica com Γ de 6,5 °C/km aproxima o contorno dos maciços (Tijuca, Pedra Branca, Gericinó) do relevo real, mas não modela brisa, sombra ou uso do solo.</li>
+              <li>O modo <strong>Anomalia</strong> mostra o desvio em relação à média da área do município; a média das anomalias na cidade é zero por construção.</li>
+              <li>Onde a distância até a estação mais próxima é grande, a estimativa é menos confiável; a cobertura máxima aparece no painel.</li>
+              <li>O erro LOO é calculado apenas nas estações reais do município; estações de borda e sensores de demonstração ajudam na previsão, mas não entram nas métricas.</li>
+              <li>Aeródromos (METAR/SPECI) têm temperatura inteira (±1 °C) e sítio costeiro/aeroportuário; o LOO é indicativo, sobretudo com poucos pontos.</li>
+            </ul>
+          </section>
+          <section>
+            <h3>Fontes dos dados</h3>
+            <ul id="sources-list" class="sources-list"></ul>
+          </section>
+          <section>
+            <h3>Como usar sensores próprios</h3>
+            <p>
+              O mapa aceita sensores próprios em <code>data/sensors.csv</code>, em formato longo. Cada leitura precisa de
+              data e hora ISO 8601; sem offset, vale o horário de Brasília. Para produção, desative os sensores
+              sintéticos com <code>uv run ilhas build --no-demo-sensors</code>.
+            </p>
+            <pre><code>station_id,name,latitude,longitude,observed_at,temperature_c,humidity_pct
+iraja-01,Irajá,-22.8340,-43.3233,2026-12-27T16:00:00-03:00,33.8,62</code></pre>
+            <p class="small-note">Exemplo ilustrativo de formato; os valores acima não são uma medição real.</p>
+          </section>
+          <section id="warnings-section" hidden>
+            <h3>Avisos desta geração</h3>
+            <ul id="build-warnings" class="warning-list"></ul>
+          </section>
+        </div>
+        <div class="dialog-footer">
+          <span>Gerado em <span id="generated-at">—</span></span>
+          <button class="primary-btn" id="close-about-footer" type="button">Fechar</button>
+        </div>
+      </dialog>
+
+      <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+      <div id="fatal" class="fatal" hidden>
+        <div class="fatal-card">
+          <div class="fatal-icon" aria-hidden="true">!</div>
+          <h2 id="fatal-title">Não foi possível carregar o mapa</h2>
+          <p id="fatal-message">Ocorreu um erro inesperado.</p>
+          <pre id="fatal-detail" hidden></pre>
+          <button id="fatal-retry" class="primary-btn" type="button">Tentar novamente</button>
+        </div>
+      </div>
+
+      <div id="boot-loader" class="boot-loader" role="status" aria-live="polite">
+        <div class="boot-loader-card">
+          <div class="spinner" aria-hidden="true"></div>
+          <span id="boot-loader-text">Carregando dados do mapa…</span>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

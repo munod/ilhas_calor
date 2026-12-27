@@ -1,0 +1,843 @@
+"""Pipeline completo: fontes -> sincronização -> IDW com lapse -> faixas -> manifesto."""
+
+from __future__ import annotations
+
+import fcntl
+import logging
+import os
+import re
+import shutil
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from pathlib import Path
+
+import numpy as np
+import orjson
+import shapely
+
+from .config import (
+    ANOMALY_THRESHOLDS,
+    BAND_THRESHOLDS,
+    DEM_ATTRIBUTION,
+    Settings,
+    anomaly_bands_spec,
+    bands_spec,
+)
+from .dem import (
+    DemError,
+    DemReference,
+    elevation_for_grid,
+    elevation_for_points,
+    load_reference_dem,
+)
+from .geo import CRS_UTM, TO_UTM, GeoContext, build_grid_axes, load_geo_context
+from .models import Observation, observation_to_properties
+from .processing.contours import contour_bands, geometry_to_feature
+from .processing.idw import (
+    idw_grid,
+    loo_validation,
+    loo_validation_lapse,
+    nearest_distance_km,
+)
+from .processing.qc import sanitize_observation
+from .sources.alerta import AlertaFetchResult, fetch_alerta_observations
+from .sources.demo_sensors import generate_demo_observations
+from .sources.inmet import InmetFetchResult, fetch_inmet_observations
+from .sources.open_meteo import OpenMeteoResult, fetch_open_meteo_context
+from .sources.redemet import MetarFetchResult, fetch_metar_observations
+from .sources.sensors import SensorFetchResult, load_sensor_observations
+from .sources.stations import label_for
+from .timeutil import (
+    LOCAL_TZ,
+    floor_hour,
+    local_iso,
+    minutes_apart,
+    snapshot_time_id,
+    to_local,
+    to_utc,
+)
+
+logger = logging.getLogger(__name__)
+
+SNAPSHOT_ID_RE = re.compile(r"^\d{8}T\d{4}$")
+
+# Sensores sintéticos preenchem a malha até este total de pontos NO MUNICÍPIO.
+DEMO_FILL_TARGET = 12
+
+# Fontes horárias (INMET/METAR): defasagem máxima aceita em relação à referência.
+HOURLY_MAX_LAG_FULL_MINUTES = 75
+HOURLY_MAX_LAG_LATEST_MINUTES = 20
+
+SOURCES = [
+    {
+        "id": "alerta_rio",
+        "name": "Alerta Rio / Geo-Rio",
+        "url": "https://websempre.rio.rj.gov.br/estacoes/",
+        "detail_url": "https://websempre.rio.rj.gov.br/dados/meteorologicos/{id}/",
+        "license": "Dados públicos da Prefeitura do Rio de Janeiro",
+        "note": "Temperatura do ar a cada 15 min nas estações meteorológicas; coordenadas do FeatureServer Estacoes_AlertaRio.",
+    },
+    {
+        "id": "redemet",
+        "name": "REDEMET / DECEA — METAR e SPECI",
+        "url": "https://ajuda.decea.mil.br/artigos/api-redemet-o-que-e",
+        "license": "API oficial REDEMET (requer cadastro e api_key)",
+        "note": "Mensagens METAR/SPECI horárias dos 5 aeródromos do Rio; temperatura inteira em °C. Usada quando REDEMET_API_KEY está configurada.",
+    },
+    {
+        "id": "metar_noaa",
+        "name": "Aviation Weather Center (NOAA) — METAR",
+        "url": "https://aviationweather.gov/data/api/",
+        "license": "Dados públicos do governo dos EUA (NOAA/NWS)",
+        "note": "Fallback público sem chave para as mesmas mensagens METAR/SPECI dos aeródromos. Não é a API REDEMET.",
+    },
+    {
+        "id": "inmet",
+        "name": "INMET — estações automáticas",
+        "url": "https://tempo.inmet.gov.br/TabelaEstacoes/",
+        "detail_url": "https://apitempo.inmet.gov.br/estacoes/T",
+        "license": "Dados públicos do INMET",
+        "note": "Catálogo público; observações horárias (TEM_INS, UTC) mediante token INMET_TOKEN. 4 estações no município + A603 (Xerém) e A601 (Seropédica) como apoio de borda.",
+    },
+    {
+        "id": "open_meteo",
+        "name": "Open-Meteo — modelo de referência",
+        "url": "https://open-meteo.com/",
+        "license": "CC BY 4.0 (uso não comercial gratuito)",
+        "note": "Série horária do modelo para o Centro; exibida apenas como referência, fora do IDW.",
+    },
+    {
+        "id": "srtm",
+        "name": "SRTM / Skadi Terrain Tiles — elevação",
+        "url": "https://registry.opendata.aws/terrain-tiles/",
+        "license": "Dados abertos (SRTM / Mapzen Skadi via AWS Open Data)",
+        "note": "DEM de 1 arco-segundo amostrado em grade de 250 m; usado na correção altimétrica (lapse rate) antes do IDW.",
+    },
+    {
+        "id": "data_rio",
+        "name": "data.rio / ArcGIS — limites",
+        "url": "https://www.data.rio/",
+        "license": "CC BY 4.0",
+        "note": "Limite municipal e bairros (Limites administrativos, camadas 0 e 4).",
+    },
+]
+
+DISCLAIMER = (
+    "A superfície é uma estimativa interpolada por IDW com correção altimétrica a partir de estações pontuais. "
+    "Ela suaviza brisa marinha e efeitos locais e não substitui medições em escala de bairro."
+)
+
+ANOMALY_DESCRIPTION = (
+    "Desvio em relação à média da superfície interpolada sobre a área do município "
+    "(células de igual área dentro do limite municipal). A anomalia média da cidade é zero por construção."
+)
+
+
+class BuildError(RuntimeError):
+    """Erro de construção com mensagem adequada para o usuário."""
+
+
+@dataclass
+class BuildOptions:
+    offline: bool = False
+    demo_sensors: bool = True
+    use_open_meteo: bool = True
+    force_refresh: bool = False
+    grid_spacing_m: float | None = None
+    power: float | None = None
+    lapse_rate_c_per_km: float | None = None
+    lapse_mode: str | None = None
+    extra_warnings: list[str] = field(default_factory=list)
+
+
+@contextmanager
+def _build_lock(data_dir: Path):
+    """Serializa builds no mesmo data_dir (CLI, testes e refresh do servidor)."""
+    data_dir.mkdir(parents=True, exist_ok=True)
+    lock_path = data_dir / ".build.lock"
+    with lock_path.open("w") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def _write_json(path: Path, data: object, *, indent: bool = False) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    option = orjson.OPT_INDENT_2 if indent else 0
+    path.write_bytes(orjson.dumps(data, option=option))
+
+
+def _local_date_bounds(observations: list[Observation]) -> tuple:
+    dates = sorted(to_local(obs.observed_at).date() for obs in observations)
+    return dates[0], dates[-1]
+
+
+def _assign_sensor_observations(
+    sensors: list[Observation],
+    reference_times: list[datetime],
+    window_minutes: int,
+) -> dict[datetime, list[Observation]]:
+    """Para cada horário de referência, escolhe a leitura mais próxima de cada sensor."""
+    by_ref: dict[datetime, list[Observation]] = {ref: [] for ref in reference_times}
+    for obs in sensors:
+        best_ref: datetime | None = None
+        best_gap = float("inf")
+        for ref in reference_times:
+            gap = minutes_apart(obs.observed_at, ref)
+            if gap <= window_minutes and gap < best_gap:
+                best_ref, best_gap = ref, gap
+        if best_ref is not None:
+            by_ref[best_ref].append(obs)
+    return by_ref
+
+
+def _select_demo_observations(
+    real_observations: list[Observation],
+    candidates: list[Observation],
+    needed: int,
+) -> list[Observation]:
+    """Escolhe os sensores sintéticos mais distantes das observações reais."""
+    if needed <= 0 or not candidates:
+        return []
+    needed = min(needed, len(candidates))
+    demo_lon = np.asarray([obs.station.longitude for obs in candidates], dtype=float)
+    demo_lat = np.asarray([obs.station.latitude for obs in candidates], dtype=float)
+    demo_x, demo_y = TO_UTM.transform(demo_lon, demo_lat)
+    demo_xy = np.column_stack([demo_x, demo_y])
+    if real_observations:
+        real_lon = np.asarray([obs.station.longitude for obs in real_observations], dtype=float)
+        real_lat = np.asarray([obs.station.latitude for obs in real_observations], dtype=float)
+        real_x, real_y = TO_UTM.transform(real_lon, real_lat)
+        real_xy = np.column_stack([real_x, real_y])
+        distances = np.sqrt(((demo_xy[:, None, :] - real_xy[None, :, :]) ** 2).sum(axis=2))
+        min_distance = distances.min(axis=1)
+        order = np.argsort(-min_distance, kind="stable")
+    else:
+        order = np.arange(len(candidates))
+    return [candidates[int(index)] for index in order[:needed]]
+
+
+def _latest_alerta_time(alerta_observations: list[Observation]) -> datetime | None:
+    """Último horário do Alerta Rio com a maior cobertura de estações (retrato completo)."""
+    by_time: dict[datetime, set[str]] = {}
+    for obs in alerta_observations:
+        if obs.temperature_c is None:
+            continue
+        key = to_local(obs.observed_at).replace(second=0, microsecond=0)
+        by_time.setdefault(key, set()).add(obs.station.id)
+    if not by_time:
+        return None
+    max_coverage = max(len(stations) for stations in by_time.values())
+    return max(t for t, stations in by_time.items() if len(stations) == max_coverage)
+
+
+def _build_reference_times(
+    alerta_observations: list[Observation],
+    hourly_observations: list[Observation],
+    own_observations: list[Observation],
+) -> tuple[list[datetime], datetime | None]:
+    """Horários cheios de todas as fontes + o último retrato completo do Alerta Rio."""
+    pool = alerta_observations + hourly_observations + own_observations
+    if not pool:
+        return [], None
+    floor_times = {floor_hour(to_local(obs.observed_at)) for obs in pool}
+    latest_alerta = _latest_alerta_time(alerta_observations)
+    reference_times = set(floor_times)
+    if latest_alerta is not None:
+        reference_times.add(latest_alerta)
+    return sorted(reference_times), latest_alerta
+
+
+def _match_hourly_observations(
+    hourly_observations: list[Observation],
+    reference_times: list[datetime],
+    latest_alerta: datetime | None,
+) -> dict[datetime, list[Observation]]:
+    """Casa INMET/METAR (relatórios horários) com cada horário de referência.
+
+    - Horários cheios: usa o relatório mais recente de cada estação até o horário,
+      com defasagem máxima de 75 min.
+    - Snapshot extra mais recente (fora da hora cheia): aceita apenas relatórios
+      com até 20 min de defasagem (ex.: METAR/INMET de 16:00 em 16:15).
+    """
+    by_station: dict[str, list[Observation]] = {}
+    for obs in hourly_observations:
+        if obs.temperature_c is None:
+            continue
+        by_station.setdefault(obs.station.id, []).append(obs)
+    for obs_list in by_station.values():
+        obs_list.sort(key=lambda obs: to_utc(obs.observed_at))
+
+    result: dict[datetime, list[Observation]] = {ref: [] for ref in reference_times}
+    for ref in reference_times:
+        ref_utc = to_utc(ref)
+        extra_latest = (
+            latest_alerta is not None
+            and ref == latest_alerta
+            and latest_alerta.minute != 0
+        )
+        max_lag = HOURLY_MAX_LAG_LATEST_MINUTES if extra_latest else HOURLY_MAX_LAG_FULL_MINUTES
+        for obs_list in by_station.values():
+            best: Observation | None = None
+            best_lag = float("inf")
+            for obs in obs_list:
+                lag = (ref_utc - to_utc(obs.observed_at)).total_seconds() / 60.0
+                if 0.0 <= lag <= max_lag and lag < best_lag:
+                    best, best_lag = obs, lag
+            if best is not None:
+                result[ref].append(best)
+    return result
+
+
+def _feature_collection(features: list[dict], **metadata: object) -> dict:
+    collection: dict = {"type": "FeatureCollection", "features": features}
+    collection.update(metadata)
+    return collection
+
+
+def _station_xy(observations: list[Observation]) -> np.ndarray:
+    lons = np.asarray([obs.station.longitude for obs in observations], dtype=float)
+    lats = np.asarray([obs.station.latitude for obs in observations], dtype=float)
+    x, y = TO_UTM.transform(lons, lats)
+    return np.column_stack([x, y])
+
+
+def _build_grid(
+    geo: GeoContext, spacing_m: float
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    xs, ys = build_grid_axes(geo.boundary_utm, spacing_m)
+    grid_x, grid_y = np.meshgrid(xs, ys)
+    inside = shapely.contains_xy(geo.boundary_utm, grid_x, grid_y)
+    inside_xy = np.column_stack([grid_x[inside], grid_y[inside]])
+    return xs, ys, inside, grid_x, grid_y, inside_xy
+
+
+def _surface_geojson(
+    contours,
+    bands: list[dict],
+    snapshot_id: str,
+    ref_local: datetime,
+    round_trip: str,
+    mode: str,
+) -> dict:
+    features = []
+    for band_geom in contours:
+        band = bands[band_geom.index]
+        features.append(
+            {
+                "type": "Feature",
+                "properties": {
+                    "band": band["index"],
+                    "label": band["label"],
+                    "short": band.get("short"),
+                    "min_c": band["min_c"],
+                    "max_c": band["max_c"],
+                    "color": band["color"],
+                    "area_km2": round(band_geom.area_km2, 2),
+                },
+                "geometry": geometry_to_feature(band_geom.geometry_wgs84),
+            }
+        )
+    return _feature_collection(
+        features,
+        snapshot_id=snapshot_id,
+        reference_time=local_iso(ref_local),
+        generated_at=round_trip,
+        unit="°C",
+        mode=mode,
+    )
+
+
+def _lapse_for_snapshot(
+    observations: list[Observation],
+    station_z: np.ndarray,
+    default_gamma_c_per_km: float,
+    lapse_mode: str,
+) -> tuple[float, float | None]:
+    """Retorna (Γ usado em °C/km, Γ empírico diagnóstico em °C/km)."""
+    if default_gamma_c_per_km <= 0:
+        return 0.0, None
+    city_real_idx = [
+        index
+        for index, obs in enumerate(observations)
+        if not obs.is_demo and obs.station.role == "city"
+    ]
+    empirical: float | None = None
+    if len(city_real_idx) >= 5:
+        temperatures = np.asarray([observations[i].temperature_c for i in city_real_idx], dtype=float)
+        elevations = np.asarray([station_z[i] for i in city_real_idx], dtype=float)
+        if float(np.ptp(elevations)) >= 80.0:
+            slope = float(np.polyfit(elevations, temperatures, 1)[0])
+            if np.isfinite(slope):
+                empirical = round(-slope * 1000.0, 2)
+    if lapse_mode == "regression" and empirical is not None and len(city_real_idx) >= 6:
+        if 3.0 <= empirical <= 9.5:
+            return empirical, empirical
+    return default_gamma_c_per_km, empirical
+
+
+def _lapse_adjusted_grid(
+    xs: np.ndarray,
+    ys: np.ndarray,
+    station_xy: np.ndarray,
+    temperatures: np.ndarray,
+    station_z: np.ndarray,
+    elevation_grid: np.ndarray | None,
+    power: float,
+    gamma_c_per_km: float,
+) -> np.ndarray:
+    """IDW sobre temperaturas reduzidas ao nível do mar + Γ·z(x) na grade."""
+    gamma = float(gamma_c_per_km) / 1000.0
+    if gamma <= 0.0 or elevation_grid is None:
+        return idw_grid(xs, ys, station_xy, temperatures, power=power)
+    reduced = temperatures + gamma * station_z
+    mean_reduced = float(reduced.mean())
+    residuals = reduced - mean_reduced
+    residual_grid = idw_grid(xs, ys, station_xy, residuals, power=power)
+    return mean_reduced - gamma * elevation_grid + residual_grid
+
+
+def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
+    reference_dir = settings.reference_dir
+    required = [
+        "rio_municipio.geojson",
+        "rio_bairros.geojson",
+        "alerta_estacoes.json",
+        "inmet_rio_estacoes.json",
+        "redemet_aerodromos.json",
+    ]
+    missing = [name for name in required if not (reference_dir / name).exists()]
+    if missing:
+        raise BuildError(f"Arquivos de referência ausentes em {reference_dir}: {', '.join(missing)}")
+
+    geo = load_geo_context(reference_dir)
+    power = float(options.power if options.power is not None else settings.idw_power)
+    spacing = float(options.grid_spacing_m if options.grid_spacing_m is not None else settings.grid_spacing_m)
+    default_gamma = float(
+        options.lapse_rate_c_per_km if options.lapse_rate_c_per_km is not None else settings.lapse_rate_c_per_km
+    )
+    lapse_mode = str(options.lapse_mode if options.lapse_mode is not None else settings.lapse_mode).strip().lower()
+    all_warnings: list[str] = list(options.extra_warnings)
+
+    logger.info("Coletando Alerta Rio (offline=%s)...", options.offline)
+    alerta_result: AlertaFetchResult = fetch_alerta_observations(settings, offline=options.offline)
+    if alerta_result.status.get("errors"):
+        all_warnings.extend(alerta_result.status["errors"])
+
+    sensor_result: SensorFetchResult = load_sensor_observations(settings)
+    all_warnings.extend(sensor_result.warnings)
+
+    logger.info("Coletando METAR/SPECI (REDEMET/NOAA, offline=%s)...", options.offline)
+    metar_result: MetarFetchResult = fetch_metar_observations(
+        settings,
+        offline=options.offline,
+        force_refresh=options.force_refresh,
+    )
+    all_warnings.extend(metar_result.errors)
+
+    public_probe = alerta_result.observations + sensor_result.observations
+    if public_probe:
+        start_date, end_date = _local_date_bounds(public_probe)
+    else:
+        start_date = end_date = datetime.now(tz=LOCAL_TZ).date()
+
+    logger.info("Coletando INMET de %s a %s...", start_date, end_date)
+    inmet_result: InmetFetchResult = fetch_inmet_observations(
+        settings, start_date, end_date, offline=options.offline
+    )
+    if inmet_result.status.get("errors"):
+        all_warnings.extend(inmet_result.status["errors"])
+
+    open_meteo_result: OpenMeteoResult
+    if options.use_open_meteo:
+        open_meteo_result = fetch_open_meteo_context(settings, offline=options.offline)
+    else:
+        open_meteo_result = OpenMeteoResult(status={"ok": False, "mode": "desativado", "errors": []})
+
+    alerta_obs = [obs for obs in alerta_result.observations if obs.temperature_c is not None]
+    hourly_obs = [
+        obs
+        for obs in (inmet_result.observations + metar_result.observations)
+        if obs.temperature_c is not None
+    ]
+    own_obs = list(sensor_result.observations)
+    real_obs = alerta_obs + hourly_obs + own_obs
+    if not real_obs:
+        raise BuildError(
+            "Nenhuma observação real disponível (Alerta Rio, METAR/REDEMET, INMET ou sensors.csv). "
+            "Sensores de demonstração não substituem medições reais; use --offline se já houver cache."
+        )
+
+    reference_times, latest_alerta = _build_reference_times(alerta_obs, hourly_obs, own_obs)
+    if not reference_times:
+        raise BuildError("Não foi possível determinar horários de referência: nenhuma fonte retornou dados.")
+
+    alerta_by_time: dict[datetime, list[Observation]] = {}
+    for obs in alerta_obs:
+        key = to_local(obs.observed_at).replace(second=0, microsecond=0)
+        alerta_by_time.setdefault(key, []).append(obs)
+    hourly_by_ref = _match_hourly_observations(hourly_obs, reference_times, latest_alerta)
+    own_by_ref = _assign_sensor_observations(own_obs, reference_times, settings.sensor_window_minutes)
+    demo_candidates_by_ref: dict[datetime, list[Observation]] = {ref: [] for ref in reference_times}
+    if options.demo_sensors:
+        for obs in generate_demo_observations(reference_times):
+            demo_candidates_by_ref[to_local(obs.observed_at)].append(obs)
+
+    selected_by_ref: dict[datetime, list[Observation]] = {}
+    for ref in reference_times:
+        combined = [
+            *alerta_by_time.get(ref, []),
+            *hourly_by_ref.get(ref, []),
+            *own_by_ref.get(ref, []),
+        ]
+        real_valid: list[Observation] = []
+        seen: set[str] = set()
+        for obs in combined:
+            if obs.station.id in seen:
+                continue
+            sanitized = sanitize_observation(obs)
+            if sanitized is not None:
+                real_valid.append(sanitized)
+                seen.add(sanitized.station.id)
+        city_real = [obs for obs in real_valid if obs.station.role == "city"]
+        # Snapshot exige cobertura mínima de estações reais NO MUNICÍPIO. Estações de
+        # borda ajudam o IDW, mas não bastam sozinhas; demonstração nunca cria um horário.
+        if len(city_real) < settings.min_stations_for_surface:
+            continue
+        chosen = list(real_valid)
+        if options.demo_sensors and len(city_real) < DEMO_FILL_TARGET:
+            needed = DEMO_FILL_TARGET - len(city_real)
+            candidates = demo_candidates_by_ref.get(ref, [])
+            chosen.extend(_select_demo_observations(real_valid, candidates, needed))
+        selected_by_ref[ref] = chosen
+
+    if not selected_by_ref:
+        raise BuildError(
+            f"Nenhum horário atingiu o mínimo de {settings.min_stations_for_surface} estações reais no município."
+        )
+
+    chosen_refs = sorted(selected_by_ref)
+    latest_chosen_ref = chosen_refs[-1]
+    logger.info("%d horários selecionados; gerando grade IDW (%.0f m)...", len(chosen_refs), spacing)
+
+    xs, ys, inside_mask, grid_x, grid_y, inside_xy = _build_grid(geo, spacing)
+    if inside_mask.sum() == 0:
+        raise BuildError("A grade não contém pontos dentro do limite municipal; verifique os dados de referência.")
+
+    # DEM: obrigatório para a correção altimétrica; opcional para exibir altitude se Γ = 0.
+    dem: DemReference | None = None
+    elevation_grid: np.ndarray | None = None
+    if default_gamma > 0 or settings.dem_reference_file.exists():
+        try:
+            dem = load_reference_dem(settings)
+            elevation_grid = elevation_for_grid(dem, xs, ys)
+        except DemError as exc:
+            if default_gamma > 0:
+                raise BuildError(str(exc)) from exc
+            all_warnings.append(str(exc))
+    if default_gamma > 0 and (dem is None or elevation_grid is None):
+        raise BuildError("Correção altimétrica ativa, mas o DEM de referência não pôde ser carregado.")
+
+    bands = bands_spec()
+    anomaly_bands = anomaly_bands_spec()
+    neighborhood_cache: dict[tuple[float, float], str | None] = {}
+
+    def neighborhood(lon: float, lat: float) -> str | None:
+        key = (round(lon, 5), round(lat, 5))
+        if key not in neighborhood_cache:
+            neighborhood_cache[key] = geo.neighborhood_for(lon, lat)
+        return neighborhood_cache[key]
+
+    token = f"{os.getpid()}-{uuid.uuid4().hex[:8]}"
+    tmp_root = settings.data_dir / f".processed.tmp-{token}"
+    backup_root = settings.data_dir / f".processed.bak-{token}"
+    (tmp_root / "snapshots").mkdir(parents=True, exist_ok=True)
+
+    manifest_snapshots: list[dict] = []
+    has_border_stations = False
+
+    try:
+        for ref in chosen_refs:
+            ref_local = to_local(ref)
+            observations = sorted(selected_by_ref[ref], key=lambda obs: (-obs.temperature_c, obs.station.id))
+            station_xy = _station_xy(observations)
+            values = np.asarray([obs.temperature_c for obs in observations], dtype=float)
+            if dem is not None:
+                station_z = elevation_for_points(dem, station_xy)
+            else:
+                station_z = np.zeros(len(observations), dtype=float)
+
+            gamma_used, empirical_gamma = _lapse_for_snapshot(
+                observations, station_z, default_gamma, lapse_mode
+            )
+            grid = _lapse_adjusted_grid(
+                xs, ys, station_xy, values, station_z, elevation_grid, power, gamma_used
+            )
+            city_mean_c = float(grid[inside_mask].mean())
+            anomaly_grid = grid - city_mean_c
+
+            contours = contour_bands(xs, ys, grid, BAND_THRESHOLDS, geo.boundary_utm)
+            anomaly_contours = contour_bands(xs, ys, anomaly_grid, ANOMALY_THRESHOLDS, geo.boundary_utm)
+
+            surface_values = grid[inside_mask]
+            anomaly_values = anomaly_grid[inside_mask]
+            city_real_indices = [
+                index
+                for index, obs in enumerate(observations)
+                if not obs.is_demo and obs.station.role == "city"
+            ]
+            baseline = loo_validation(station_xy, values, power=power, evaluate_indices=city_real_indices)
+            adjusted = loo_validation_lapse(
+                station_xy,
+                station_z,
+                values,
+                power=power,
+                lapse_rate_c_per_km=gamma_used,
+                evaluate_indices=city_real_indices,
+            )
+            validation = {
+                **adjusted,
+                "baseline_mae_c": baseline["mae_c"],
+                "elevation_adjusted": gamma_used > 0,
+            }
+            distances = nearest_distance_km(inside_xy, station_xy)
+            max_distance_km = round(float(distances.max()), 2)
+            mean_distance_km = round(float(distances.mean()), 2)
+
+            snapshot_id = snapshot_time_id(ref_local)
+            snapshot_dir = tmp_root / "snapshots" / snapshot_id
+            snapshot_dir.mkdir(parents=True, exist_ok=True)
+            round_trip = to_utc(ref_local).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+            _write_json(
+                snapshot_dir / "surface.geojson",
+                _surface_geojson(contours, bands, snapshot_id, ref_local, round_trip, "absolute"),
+            )
+            _write_json(
+                snapshot_dir / "surface-anomaly.geojson",
+                _surface_geojson(anomaly_contours, anomaly_bands, snapshot_id, ref_local, round_trip, "anomaly"),
+            )
+
+            station_features = []
+            source_counts: dict[str, int] = {}
+            for index, obs in enumerate(observations):
+                source = "demo" if obs.is_demo else obs.station.source
+                source_counts[source] = source_counts.get(source, 0) + 1
+                elevation_m = round(float(station_z[index]), 1) if dem is not None else obs.station.elevation_m
+                station = obs.station.with_metadata(
+                    neighborhood(obs.station.longitude, obs.station.latitude), elevation_m
+                )
+                enriched = obs.with_station(station)
+                lag_minutes = int(round(minutes_apart(obs.observed_at, ref_local)))
+                props = observation_to_properties(
+                    enriched,
+                    label_for(station),
+                    anomaly_c=float(obs.temperature_c) - city_mean_c,
+                    lag_minutes=lag_minutes,
+                )
+                station_features.append(
+                    {
+                        "type": "Feature",
+                        "id": station.id,
+                        "properties": props,
+                        "geometry": {"type": "Point", "coordinates": [station.longitude, station.latitude]},
+                    }
+                )
+            _write_json(
+                snapshot_dir / "stations.geojson",
+                _feature_collection(
+                    station_features,
+                    snapshot_id=snapshot_id,
+                    reference_time=local_iso(ref_local),
+                ),
+            )
+
+            demo_count = sum(1 for obs in observations if obs.is_demo)
+            city_real_count = len(city_real_indices)
+            border_count = sum(
+                1 for obs in observations if not obs.is_demo and obs.station.role == "border"
+            )
+            real_count = len(observations) - demo_count
+            if border_count:
+                has_border_stations = True
+            city_observations = [obs for obs in observations if obs.station.role == "city"]
+            city_temps = np.asarray([obs.temperature_c for obs in city_observations], dtype=float)
+            ref_hour = floor_hour(ref_local)
+            model_reference = open_meteo_result.hourly_c.get(ref_hour)
+            lags = [int(round(minutes_apart(obs.observed_at, ref_local))) for obs in observations]
+            max_lag_minutes = max(lags) if lags else 0
+
+            snapshot_warnings: list[str] = []
+            if demo_count:
+                snapshot_warnings.append(
+                    f"Inclui {demo_count} sensor(es) sintético(s) de demonstração. "
+                    f"No município são {city_real_count} ponto(s) real(is); "
+                    f"{border_count} estação(ões) de borda apoiam o IDW. "
+                    "O LOO usa apenas estações reais do município; a superfície inclui os demais pontos."
+                )
+            if city_real_count < 12:
+                snapshot_warnings.append(
+                    f"Malha com {city_real_count} ponto(s) real(is) no município — a meta é 12 a 15 pontos físicos."
+                )
+            if max_distance_km > 6:
+                snapshot_warnings.append(
+                    f"Parte do município está a até {max_distance_km:.1f} km da estação mais próxima; confiança menor nessas áreas."
+                )
+            if max_lag_minutes > 5:
+                snapshot_warnings.append(
+                    f"Algumas estações horárias (INMET/METAR) foram observadas até {max_lag_minutes} min antes deste horário."
+                )
+
+            metadata = {
+                "id": snapshot_id,
+                "reference_time": local_iso(ref_local),
+                "reference_time_utc": round_trip,
+                "label_time": ref_local.strftime("%H:%M"),
+                "label_date": ref_local.strftime("%d/%m/%Y"),
+                "is_latest_public": ref_local == to_local(latest_chosen_ref),
+                "station_count": len(observations),
+                "real_station_count": real_count,
+                "city_real_station_count": city_real_count,
+                "border_station_count": border_count,
+                "demo_station_count": demo_count,
+                "city_total_station_count": city_real_count + demo_count,
+                "source_counts": source_counts,
+                "station_min_c": round(float(city_temps.min()), 1),
+                "station_max_c": round(float(city_temps.max()), 1),
+                "surface_min_c": round(float(surface_values.min()), 1),
+                "surface_max_c": round(float(surface_values.max()), 1),
+                "city_mean_c": round(city_mean_c, 2),
+                "anomaly_min_c": round(float(anomaly_values.min()), 2),
+                "anomaly_max_c": round(float(anomaly_values.max()), 2),
+                "validation": validation,
+                "lapse_rate_c_per_km": round(gamma_used, 2),
+                "empirical_lapse_c_per_km": empirical_gamma,
+                "elevation_adjusted": gamma_used > 0,
+                "max_lag_minutes": max_lag_minutes,
+                "max_distance_km": max_distance_km,
+                "mean_distance_km": mean_distance_km,
+                "band_area_km2": {str(band_geom.index): round(band_geom.area_km2, 2) for band_geom in contours},
+                "anomaly_area_km2": {
+                    str(band_geom.index): round(band_geom.area_km2, 2) for band_geom in anomaly_contours
+                },
+                "model_reference_c": model_reference,
+                "model_reference_hour": local_iso(ref_hour),
+                "warnings": snapshot_warnings,
+                "surface_url": f"snapshots/{snapshot_id}/surface.geojson",
+                "anomaly_surface_url": f"snapshots/{snapshot_id}/surface-anomaly.geojson",
+                "stations_url": f"snapshots/{snapshot_id}/stations.geojson",
+            }
+            manifest_snapshots.append(metadata)
+
+        _write_json(tmp_root / "bairros.geojson", geo.bairros_geojson)
+        _write_json(tmp_root / "municipio.geojson", geo.boundary_geojson)
+
+        bounds = geo.bounds_wgs84
+        center = [round((bounds[0] + bounds[2]) / 2, 6), round((bounds[1] + bounds[3]) / 2, 6)]
+        generated_at = datetime.now(tz=UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+        elevation_meta = dem.metadata if dem is not None else {}
+        manifest = {
+            "schema_version": 2,
+            "generated_at": generated_at,
+            "timezone": "America/Sao_Paulo",
+            "municipality": {
+                "name": "Rio de Janeiro",
+                "bounds_wgs84": [round(v, 6) for v in bounds],
+                "center": center,
+            },
+            "units": "°C",
+            "interpolation": {
+                "method": "IDW + lapse rate" if default_gamma > 0 else "IDW",
+                "name": "Inverse Distance Weighting com correção altimétrica",
+                "power": power,
+                "grid_spacing_m": spacing,
+                "crs": CRS_UTM,
+                "min_stations_for_surface": settings.min_stations_for_surface,
+                "bands_thresholds_c": list(BAND_THRESHOLDS),
+                "clip": "limite municipal do Rio de Janeiro",
+                "validation": (
+                    "leave-one-out nas estações reais do município; INMET/METAR de borda e sensores "
+                    "de demonstração permanecem na previsão, mas não entram nas métricas"
+                ),
+            },
+            "elevation": {
+                "enabled": default_gamma > 0,
+                "source": elevation_meta.get("source", "SRTM / Skadi Terrain Tiles"),
+                "url": elevation_meta.get("url", "https://registry.opendata.aws/terrain-tiles/"),
+                "attribution": elevation_meta.get("attribution", DEM_ATTRIBUTION),
+                "tiles": elevation_meta.get("tiles", []),
+                "reference_spacing_m": elevation_meta.get("reference_spacing_m", 250.0),
+                "lapse_mode": lapse_mode,
+                "default_lapse_rate_c_per_km": default_gamma,
+                "note": (
+                    "Temperaturas são reduzidas ao nível do mar com S = T + Γ·z, o IDW é aplicado "
+                    "aos resíduos e a grade recebe de volta −Γ·z(x). Γ padrão de 6,5 °C/km; a "
+                    "regressão empírica por snapshot é exibida como diagnóstico."
+                ),
+            },
+            "anomaly": {
+                "thresholds_c": list(ANOMALY_THRESHOLDS),
+                "bands": anomaly_bands,
+                "baseline": "mean_area_weighted_surface_c",
+                "description": ANOMALY_DESCRIPTION,
+            },
+            "bands": bands,
+            "snapshots": manifest_snapshots,
+            "latest_snapshot_id": manifest_snapshots[-1]["id"],
+            "context": {
+                "open_meteo": open_meteo_result.status,
+                "metar_provider": metar_result.provider,
+            },
+            "sources": SOURCES,
+            "build": {
+                "mode": "offline" if options.offline else "online",
+                "demo_sensors": options.demo_sensors,
+                "force_refresh": options.force_refresh,
+                "cache_ttl_minutes": settings.cache_ttl_minutes,
+                "grid_spacing_m": spacing,
+                "requested_power": power,
+                "has_border_stations": has_border_stations,
+                "sources_status": [
+                    alerta_result.status,
+                    *metar_result.statuses,
+                    inmet_result.status,
+                    sensor_result.status,
+                    open_meteo_result.status,
+                ],
+                "warnings": list(dict.fromkeys(all_warnings)),
+            },
+            "disclaimer": DISCLAIMER,
+        }
+        _write_json(tmp_root / "manifest.json", manifest, indent=True)
+
+        processed_dir = settings.processed_dir
+        processed_dir.parent.mkdir(parents=True, exist_ok=True)
+        if processed_dir.exists():
+            processed_dir.rename(backup_root)
+        try:
+            tmp_root.rename(processed_dir)
+        except OSError:
+            if backup_root.exists() and not processed_dir.exists():
+                backup_root.rename(processed_dir)
+            raise
+        shutil.rmtree(backup_root, ignore_errors=True)
+    except Exception:
+        shutil.rmtree(tmp_root, ignore_errors=True)
+        raise
+
+    logger.info(
+        "Manifesto gravado em %s (%d snapshots).",
+        settings.processed_dir / "manifest.json",
+        len(manifest_snapshots),
+    )
+    return manifest
+
+
+def build_snapshots(settings: Settings, options: BuildOptions | None = None) -> dict:
+    options = options or BuildOptions()
+    with _build_lock(settings.data_dir):
+        return _build_snapshots_locked(settings, options)
