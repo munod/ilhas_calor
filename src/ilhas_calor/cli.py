@@ -59,7 +59,12 @@ def build(
     ),
     no_lapse: bool = typer.Option(False, "--no-lapse", help="Desativa a correção altimétrica (Γ = 0)."),
     lapse_mode: str | None = typer.Option(
-        None, "--lapse-mode", help="Modo do lapse: 'fixed' (padrão) ou 'regression' (empírico com salvaguardas)."
+        None,
+        "--lapse-mode",
+        help=(
+            "Modo do lapse: 'fixed' (padrão), 'regression' (empírico com salvaguardas) ou "
+            "'sounding' (experimental: Γ da sondagem TEMP do Galeão, fallback fixo)."
+        ),
     ),
 ) -> None:
     """Coleta os dados, interpola por IDW com correção altimétrica e gera os artefatos do mapa."""
@@ -106,9 +111,20 @@ def build(
         f"média da cidade: {latest['city_mean_c']} °C | LOO: {loo_text}{baseline_text}"
     )
     typer.echo(
-        f"  Lapse: Γ = {latest['lapse_rate_c_per_km']} °C/km ({manifest['elevation']['lapse_mode']}); "
+        f"  Lapse: Γ = {latest['lapse_rate_c_per_km']} °C/km "
+        f"(origem: {latest.get('lapse_source', manifest['elevation']['lapse_mode'])}; "
+        f"modo: {manifest['elevation']['lapse_mode']}); "
         f"diagnóstico empírico: {latest['empirical_lapse_c_per_km']} °C/km"
     )
+    sounding = manifest.get("context", {}).get("sounding")
+    if sounding:
+        typer.echo(
+            f"  Sondagem Galeão ({sounding.get('valid_at')}): Γ = {sounding.get('lapse_c_per_km')} °C/km; "
+            f"inversão: {'sim' if sounding.get('inversion') else 'não'}"
+        )
+    bulletins = manifest.get("context", {}).get("aerodrome_bulletins", {})
+    if bulletins.get("aerodromes"):
+        typer.echo(f"  Boletins de aeródromo (TAF/avisos): {len(bulletins['aerodromes'])} localidades via REDEMET")
     typer.echo(f"  Artefatos: {settings.processed_dir / 'manifest.json'}")
     for source in manifest["build"]["sources_status"]:
         message = f"  - {source.get('name')}: {source.get('mode', 'n/d')}"

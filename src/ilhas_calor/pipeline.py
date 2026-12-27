@@ -10,7 +10,7 @@ import shutil
 import uuid
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import numpy as np
@@ -21,6 +21,7 @@ from .config import (
     ANOMALY_THRESHOLDS,
     BAND_THRESHOLDS,
     DEM_ATTRIBUTION,
+    SOUNDING_APPLY_WINDOW_HOURS,
     Settings,
     anomaly_bands_spec,
     bands_spec,
@@ -46,9 +47,15 @@ from .sources.alerta import AlertaFetchResult, fetch_alerta_observations
 from .sources.demo_sensors import generate_demo_observations
 from .sources.inmet import InmetFetchResult, fetch_inmet_observations
 from .sources.open_meteo import OpenMeteoResult, fetch_open_meteo_context
-from .sources.redemet import MetarFetchResult, fetch_metar_observations
+from .sources.redemet import (
+    BulletinFetchResult,
+    MetarFetchResult,
+    fetch_aerodrome_bulletins,
+    fetch_metar_observations,
+)
 from .sources.sensors import SensorFetchResult, load_sensor_observations
 from .sources.stations import label_for
+from .sources.temp_sounding import SoundingResult, fetch_sounding
 from .timeutil import (
     LOCAL_TZ,
     floor_hour,
@@ -84,7 +91,21 @@ SOURCES = [
         "name": "REDEMET / DECEA — METAR e SPECI",
         "url": "https://ajuda.decea.mil.br/artigos/api-redemet-o-que-e",
         "license": "API oficial REDEMET (requer cadastro e api_key)",
-        "note": "Mensagens METAR/SPECI horárias dos 5 aeródromos do Rio; temperatura inteira em °C. Usada quando REDEMET_API_KEY está configurada.",
+        "note": "Mensagens METAR/SPECI horárias dos 5 aeródromos do Rio (temperatura inteira em °C, ponto de orvalho, QNH, vento, visibilidade e tempo significativo). Usada quando REDEMET_API_KEY está configurada.",
+    },
+    {
+        "id": "redemet_taf",
+        "name": "REDEMET — Aeródromos Status / TAF e avisos",
+        "url": "https://ajuda.decea.mil.br/artigos/api-redemet-aerodromos-status",
+        "license": "API oficial REDEMET (requer cadastro e api_key)",
+        "note": "Uma chamada para os 5 aeródromos retorna METAR, TAF vigente (máxima/mínima previstas TX/TN), categoria operacional e avisos. TAF é previsão, não medição.",
+    },
+    {
+        "id": "redemet_temp",
+        "name": "REDEMET — Sondagem TEMP (Galeão 83746)",
+        "url": "https://ajuda.decea.mil.br/artigos/api-redemet-mensagem-temp",
+        "license": "API oficial REDEMET (requer cadastro e api_key)",
+        "note": "Sondagem vertical 00Z/12Z decodificada (TTAA/TTBB): perfil de temperatura, gradiente superfície–850 hPa e detecção de inversão. Diagnóstico e modo experimental de lapse.",
     },
     {
         "id": "metar_noaa",
@@ -357,10 +378,19 @@ def _lapse_for_snapshot(
     station_z: np.ndarray,
     default_gamma_c_per_km: float,
     lapse_mode: str,
-) -> tuple[float, float | None]:
-    """Retorna (Γ usado em °C/km, Γ empírico diagnóstico em °C/km)."""
+    *,
+    sounding_gamma: float | None = None,
+    sounding_applicable: bool = False,
+) -> tuple[float, float | None, str]:
+    """Retorna (Γ usado em °C/km, Γ empírico diagnóstico, origem do Γ).
+
+    Origens: "fixed" (Γ padrão), "regression" (Γ empírico das estações),
+    "sounding" (Γ da sondagem TEMP do Galeão, experimental) ou "disabled".
+    O modo `sounding` só se aplica a snapshots dentro da janela de validade da
+    sondagem e com Γ entre 3 e 9,5 °C/km; caso contrário, cai no Γ fixo.
+    """
     if default_gamma_c_per_km <= 0:
-        return 0.0, None
+        return 0.0, None, "disabled"
     city_real_idx = [
         index
         for index, obs in enumerate(observations)
@@ -374,10 +404,14 @@ def _lapse_for_snapshot(
             slope = float(np.polyfit(elevations, temperatures, 1)[0])
             if np.isfinite(slope):
                 empirical = round(-slope * 1000.0, 2)
+    if lapse_mode == "sounding" and sounding_applicable and sounding_gamma is not None:
+        if 3.0 <= float(sounding_gamma) <= 9.5:
+            return round(float(sounding_gamma), 2), empirical, "sounding"
+        return default_gamma_c_per_km, empirical, "fixed"
     if lapse_mode == "regression" and empirical is not None and len(city_real_idx) >= 6:
         if 3.0 <= empirical <= 9.5:
-            return empirical, empirical
-    return default_gamma_c_per_km, empirical
+            return empirical, empirical, "regression"
+    return default_gamma_c_per_km, empirical, "fixed"
 
 
 def _lapse_adjusted_grid(
@@ -409,6 +443,7 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
         "alerta_estacoes.json",
         "inmet_rio_estacoes.json",
         "redemet_aerodromos.json",
+        "redemet_sounding.json",
     ]
     missing = [name for name in required if not (reference_dir / name).exists()]
     if missing:
@@ -439,6 +474,14 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
     )
     all_warnings.extend(metar_result.errors)
 
+    logger.info("Coletando TAF/avisos de aeródromo (REDEMET status, offline=%s)...", options.offline)
+    bulletin_result: BulletinFetchResult = fetch_aerodrome_bulletins(
+        settings,
+        offline=options.offline,
+        force_refresh=options.force_refresh,
+    )
+    all_warnings.extend(bulletin_result.errors)
+
     public_probe = alerta_result.observations + sensor_result.observations
     if public_probe:
         start_date, end_date = _local_date_bounds(public_probe)
@@ -456,7 +499,29 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
     if options.use_open_meteo:
         open_meteo_result = fetch_open_meteo_context(settings, offline=options.offline)
     else:
-        open_meteo_result = OpenMeteoResult(status={"ok": False, "mode": "desativado", "errors": []})
+        open_meteo_result = OpenMeteoResult(
+            status={"id": "open_meteo", "name": "Open-Meteo (modelo)", "ok": False, "mode": "desativado", "errors": []}
+        )
+
+    logger.info("Coletando sondagem TEMP do Galeão (83746, offline=%s)...", options.offline)
+    sounding_result: SoundingResult = fetch_sounding(
+        settings,
+        offline=options.offline,
+        force_refresh=options.force_refresh,
+    )
+    all_warnings.extend(sounding_result.errors)
+    sounding = sounding_result.sounding
+    if sounding and sounding.get("inversion"):
+        try:
+            sounding_moment = datetime.fromisoformat(str(sounding["valid_at"]).replace("Z", "+00:00"))
+            sounding_label = sounding_moment.astimezone(LOCAL_TZ).strftime("%d/%m %H:%M")
+        except ValueError:
+            sounding_label = str(sounding.get("valid_at"))
+        all_warnings.append(
+            f"Sondagem TEMP do Galeão ({sounding_label}) indica inversão térmica de "
+            f"{sounding.get('inversion_strength_c')} °C nos primeiros {sounding.get('inversion_depth_m')} m; "
+            "a correção altimétrica é menos confiável nesse horário."
+        )
 
     alerta_obs = [obs for obs in alerta_result.observations if obs.temperature_c is not None]
     hourly_obs = [
@@ -571,8 +636,28 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
             else:
                 station_z = np.zeros(len(observations), dtype=float)
 
-            gamma_used, empirical_gamma = _lapse_for_snapshot(
-                observations, station_z, default_gamma, lapse_mode
+            sounding_gamma: float | None = None
+            sounding_applicable = False
+            if sounding and sounding.get("lapse_c_per_km") is not None:
+                try:
+                    sounding_valid_at = datetime.fromisoformat(str(sounding["valid_at"]).replace("Z", "+00:00"))
+                    ref_utc = to_utc(ref_local)
+                    # Sem look-ahead: a sondagem só vale do lançamento até 12 h depois.
+                    if sounding_valid_at <= ref_utc <= sounding_valid_at + timedelta(
+                        hours=SOUNDING_APPLY_WINDOW_HOURS
+                    ):
+                        sounding_gamma = float(sounding["lapse_c_per_km"])
+                        sounding_applicable = True
+                except (ValueError, TypeError):
+                    sounding_gamma = None
+                    sounding_applicable = False
+            gamma_used, empirical_gamma, lapse_source = _lapse_for_snapshot(
+                observations,
+                station_z,
+                default_gamma,
+                lapse_mode,
+                sounding_gamma=sounding_gamma,
+                sounding_applicable=sounding_applicable,
             )
             grid = _lapse_adjusted_grid(
                 xs, ys, station_xy, values, station_z, elevation_grid, power, gamma_used
@@ -633,11 +718,17 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 )
                 enriched = obs.with_station(station)
                 lag_minutes = int(round(minutes_apart(obs.observed_at, ref_local)))
+                bulletin = (
+                    bulletin_result.aerodromes.get(station.operator_id)
+                    if station.source == "metar" and station.operator_id
+                    else None
+                )
                 props = observation_to_properties(
                     enriched,
                     label_for(station),
                     anomaly_c=float(obs.temperature_c) - city_mean_c,
                     lag_minutes=lag_minutes,
+                    aerodrome=bulletin.to_dict() if bulletin is not None else None,
                 )
                 station_features.append(
                     {
@@ -715,6 +806,7 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 "anomaly_max_c": round(float(anomaly_values.max()), 2),
                 "validation": validation,
                 "lapse_rate_c_per_km": round(gamma_used, 2),
+                "lapse_source": lapse_source,
                 "empirical_lapse_c_per_km": empirical_gamma,
                 "elevation_adjusted": gamma_used > 0,
                 "max_lag_minutes": max_lag_minutes,
@@ -776,7 +868,9 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 "note": (
                     "Temperaturas são reduzidas ao nível do mar com S = T + Γ·z, o IDW é aplicado "
                     "aos resíduos e a grade recebe de volta −Γ·z(x). Γ padrão de 6,5 °C/km; a "
-                    "regressão empírica por snapshot é exibida como diagnóstico."
+                    "regressão empírica por snapshot é exibida como diagnóstico. O modo "
+                    "experimental 'sounding' usa o Γ da sondagem TEMP do Galeão (83746) apenas "
+                    "para snapshots entre o lançamento e 12 h depois, com fallback para o Γ fixo."
                 ),
             },
             "anomaly": {
@@ -791,6 +885,14 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
             "context": {
                 "open_meteo": open_meteo_result.status,
                 "metar_provider": metar_result.provider,
+                "aerodrome_bulletins": {
+                    "provider": "REDEMET" if bulletin_result.aerodromes else None,
+                    "aerodromes": {
+                        icao: bulletin.to_dict()
+                        for icao, bulletin in sorted(bulletin_result.aerodromes.items())
+                    },
+                },
+                "sounding": sounding,
             },
             "sources": SOURCES,
             "build": {
@@ -804,7 +906,9 @@ def _build_snapshots_locked(settings: Settings, options: BuildOptions) -> dict:
                 "sources_status": [
                     alerta_result.status,
                     *metar_result.statuses,
+                    bulletin_result.status,
                     inmet_result.status,
+                    sounding_result.status,
                     sensor_result.status,
                     open_meteo_result.status,
                 ],

@@ -48,6 +48,13 @@ SOURCE_LABELS: dict[str, str] = {
     "demo": "Sensor de demonstração",
 }
 
+# Sondagem TEMP do Galeão (estação sinótica WMO 83746), usada como diagnóstico e no
+# modo experimental de lapse `sounding`.
+SOUNDING_STATION = "83746"
+SOUNDING_STATION_NAME = "Galeão — Aeroporto Internacional"
+# Janela em que o gradiente da sondagem pode ser aplicado no modo `sounding`.
+SOUNDING_APPLY_WINDOW_HOURS = 12
+
 REFERENCE_POINT = {
     "name": "Centro do Rio de Janeiro",
     "latitude": -22.9035,
@@ -113,6 +120,10 @@ class Settings(BaseSettings):
     cache_ttl_minutes: int = Field(
         default=15,
         validation_alias=AliasChoices("ILHAS_CACHE_TTL_MINUTES", "CACHE_TTL_MINUTES"),
+    )
+    sounding_cache_minutes: int = Field(
+        default=360,
+        validation_alias=AliasChoices("ILHAS_SOUNDING_CACHE_MINUTES", "SOUNDING_CACHE_MINUTES"),
     )
     refresh_minutes: int = Field(
         default=20,

@@ -1,0 +1,10 @@
+{
+  "station": "83746",
+  "icao": "SBGL",
+  "name": "Galeão — Aeroporto Internacional",
+  "latitude": -22.8089,
+  "longitude": -43.2436,
+  "elevation_m": 9.0,
+  "source": "REDEMET",
+  "source_url": "https://ajuda.decea.mil.br/artigos/api-redemet-mensagem-temp"
+}

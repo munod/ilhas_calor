@@ -4,33 +4,36 @@
     "operator_id": "SBGL",
     "icao": "SBGL",
     "name": "Aeroporto Galeão — METAR",
-    "latitude": -22.81,
-    "longitude": -43.2506,
+    "latitude": -22.8089,
+    "longitude": -43.2436,
     "region": "Ilha do Governador",
     "source": "metar",
-    "role": "city"
+    "role": "city",
+    "coordinate_source": "REDEMET /aerodromos/status (27/12/2026)"
   },
   {
     "id": "metar-SBRJ",
     "operator_id": "SBRJ",
     "icao": "SBRJ",
     "name": "Aeroporto Santos Dumont — METAR",
-    "latitude": -22.9105,
+    "latitude": -22.9103,
     "longitude": -43.1631,
     "region": "Centro / Baía de Guanabara",
     "source": "metar",
-    "role": "city"
+    "role": "city",
+    "coordinate_source": "REDEMET /aerodromos/status (27/12/2026)"
   },
   {
     "id": "metar-SBJR",
     "operator_id": "SBJR",
     "icao": "SBJR",
     "name": "Aeroporto de Jacarepaguá — METAR",
-    "latitude": -22.9875,
-    "longitude": -43.37,
+    "latitude": -22.9867,
+    "longitude": -43.3719,
     "region": "Barra da Tijuca / Jacarepaguá",
     "source": "metar",
-    "role": "city"
+    "role": "city",
+    "coordinate_source": "REDEMET /aerodromos/status (27/12/2026)"
   },
   {
     "id": "metar-SBSC",
@@ -38,10 +41,11 @@
     "icao": "SBSC",
     "name": "Base Aérea de Santa Cruz — METAR",
     "latitude": -22.9322,
-    "longitude": -43.7192,
+    "longitude": -43.7189,
     "region": "Santa Cruz",
     "source": "metar",
-    "role": "city"
+    "role": "city",
+    "coordinate_source": "REDEMET /aerodromos/status (27/12/2026)"
   },
   {
     "id": "metar-SBAF",
@@ -49,9 +53,10 @@
     "icao": "SBAF",
     "name": "Campo dos Afonsos — METAR",
     "latitude": -22.875,
-    "longitude": -43.3847,
+    "longitude": -43.3844,
     "region": "Sulacap / Marechal Hermes",
     "source": "metar",
-    "role": "city"
+    "role": "city",
+    "coordinate_source": "REDEMET /aerodromos/status (27/12/2026)"
   }
 ]
