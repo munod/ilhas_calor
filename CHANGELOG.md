@@ -10,6 +10,45 @@ contrato da API (`schema_version` do manifesto) pode evoluir junto com o fronten
 
 ### Adicionado
 
+- **Cobertura da terra e NDVI na grade de 250 m:** novo comando `uv run ilhas cobertura` gera
+  `data/reference/rio_cobertura_250m.npz` + metadados com frações de área urbana, arbórea,
+  herbácea/agrícola, água, solo exposto e outros (Uso do Solo 2019 do data.rio/IPP, 1:10.000,
+  14.797 polígonos), conferência com ESA WorldCover 2021 (10 m; r = 0,90 urbano, 0,86 arbóreo)
+  e NDVI mediano de 12 cenas Sentinel-2 L2A (20 m, 12 meses, máscara SCL). A sonda do MapBiomas
+  C10 respondeu HTTP 403 para acesso anônimo em 27/12/2026 e fica registrada nos metadados; a
+  fonte não é usada.
+- **Diagnóstico por bairro (Nível 1):** cada snapshot ganha `bairros.json` (e
+  `bairros_url`/`diagnostics` no manifesto) com 167 bairros: anomalia e temperatura médias,
+  altitude, cobertura urbana/arbórea, NDVI, correlações de Pearson/Spearman e parciais
+  controlando altitude, estratos (≥80%/<40% urbano; ≥50%/<10% arbóreo) e resfriamento relativo
+  tarde→noite quando há snapshots das duas janelas no mesmo dia. O IDW não muda.
+- **Interface de cobertura e diagnóstico:** card compacto no painel, diálogo “Diagnóstico por
+  bairro” com cartões de correlação, estratos, ranking de 167 bairros ordenável por coluna e
+  resfriamento relativo; seletor “Camada temática” (anomalia por bairro, cobertura urbana,
+  arborização, NDVI) com legenda própria, popup do bairro e escala de cor; detalhes de
+  cobertura/covariável e cartão de validação LST no diálogo “Fontes e método”.
+- **Covariável experimental na interpolação (Nível 2):** `--covariate off|urban|ndvi|both` e
+  `ILHAS_COVARIATE_MODE` (padrão `off`) aplicam `T(x) = α − Γ·z(x) + Σβ·f(x) + IDW(resíduos)`
+  com cobertura/NDVI suavizados em buffer de 500 m, ridge λ = 1, sinais físicos, efeito
+  limitado a ±4 °C, ajuste só com estações reais (mínimo 8; nunca demo) e fallback registrado.
+  O LOO é reajustado sem a estação avaliada. Em build de teste, `ndvi` ficou ativo em 4/20
+  snapshots e piorou o LOO em todos; `urban` e `both` foram rejeitados pelo sinal físico.
+- **Validação espacial com LST do Landsat 8/9 (Nível 3):** novo comando `uv run ilhas lst`
+  consulta o Planetary Computer, lê ST_B10 + QA_PIXEL de cenas de verão (30 m), agrega a 250 m
+  (água e nuvens mascaradas), corrige o CRS de cenas com northing negativo e compara anomalias
+  espaciais com o snapshot do ar mais próximo e com a cobertura. Resultado da captura:
+  Spearman LST × NDVI −0,85; LST × anomalia do ar −0,01; bairros mais quentes no ar têm LST
+  +4,20 °C contra +2,42 °C dos mais frios. Documentado em `docs/VALIDACAO_LST.md`.
+- **Documentação:** `docs/FONTES.md` ganhou a atualização v4 (MapBiomas 403, Uso do Solo 2019,
+  WorldCover, Sentinel-2, Landsat, achados do diagnóstico e da covariável); atualizados
+  `README.md`, `METODOLOGIA.md` (seções 6A, 6B, 7.3 e limitações), `ARQUITETURA.md`, `API.md`,
+  `OPERACAO.md`, `.env.example` e novas capturas (`diagnostico.png`, `camada-urbana.png`).
+- **Dependência:** `rasterio>=1.4` para leitura de COGs/GeoTIFFs (Uso do Solo, WorldCover,
+  Sentinel-2 e Landsat).
+- **Testes:** suíte ampliada de 46 para 64 testes (cobertura/NDVI, diagnóstico, covariável com
+  fallback e ativação real, LST com CRS corrigido e validação sintética, API com
+  `bairros.json`).
+
 - **Enriquecimento dos aeródromos via REDEMET:** o parser METAR agora extrai ponto de orvalho,
   QNH, vento (nós → km/h), visibilidade e tempo significativo; a umidade dos aeródromos é
   calculada por Magnus-Tetens (T/Td) e marcada como estimada.
@@ -39,7 +78,9 @@ contrato da API (`schema_version` do manifesto) pode evoluir junto com o fronten
 - Fase 3: Meteograma (séries horárias de 96 h), radar do Pico do Couto e eventual AMDAR
   (rota documentada indisponível em 27/12/2026).
 - Normal climatológica e anomalia histórica por horário/dia.
-- Camada opcional de confiança espacial e séries por bairro.
+- Camada opcional de confiança espacial e séries históricas por bairro.
+- Reavaliar a covariável experimental e o acesso ao MapBiomas quando houver mais estações
+  reais e o bucket público voltar a permitir acesso anônimo.
 - Licença de código definida pelo mantenedor.
 
 ## [0.1.0] — 2026-12-27

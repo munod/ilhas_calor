@@ -10,21 +10,23 @@ os endpoints, [API.md](API.md).
 ```text
 ┌──────────────────────────── Fontes externas e locais ────────────────────────────┐
 │ Alerta Rio (HTML 15 min) │ METAR/SPECI: REDEMET → fallback NOAA │ INMET (token)   │
-│ data.rio/ArcGIS (limites)│ Open-Meteo (referência de modelo)   │ CSV de sensores │
-│ SRTM/Skadi (tiles HGT)   │                                        │                 │
+│ data.rio/ArcGIS (limites,│ Open-Meteo (referência de modelo)   │ CSV de sensores │
+│ Uso do Solo 2019)        │ Sentinel-2 (NDVI) · WorldCover 2021  │                 │
+│ SRTM/Skadi (tiles HGT)   │ Landsat 8/9 (LST, validação)         │                 │
 └───────────────┬───────────────────────────────────────────────────┬──────────────┘
                 │ conectores + cache bruto em data/raw              │
                 ▼                                                   ▼
 ┌──────────────────────────────────────────────────────────────────────────────────┐
+│ Pré-processamento: `ilhas dem`, `ilhas cobertura`, `ilhas lst` → data/reference  │
 │ Pipeline Python (`ilhas build`)                                                  │
 │ 1. coleta/cache → 2. sincronização temporal + QC → 3. DEM + lapse rate            │
-│ 4. IDW vetorizado → 5. contornos e recorte municipal → 6. anomalia → 7. manifesto │
-│ 8. troca atômica de data/processed (lock entre processos)                        │
+│ 4. IDW vetorizado (opcional: + covariável experimental) → 5. contornos/recorte     │
+│ 6. anomalia → 7. diagnóstico por bairro → 8. manifesto → 9. troca atômica         │
 └───────────────────────────────────┬──────────────────────────────────────────────┘
                                     ▼
 ┌──────────────────────────────────────────────────────────────────────────────────┐
 │ data/processed/  (manifest.json schema 2 + snapshots/{id}/{surface,surface-anomaly,│
-│ stations}.geojson + bairros.geojson + municipio.geojson)                         │
+│ stations}.geojson + bairros.json + bairros.geojson + municipio.geojson)           │
 └───────────────────────────────────┬──────────────────────────────────────────────┘
                                     ▼
 ┌──────────────────────────── FastAPI (`ilhas serve`) ─────────────────────────────┐
@@ -48,18 +50,26 @@ Princípios:
 - **Segredos fora do build.** `INMET_TOKEN` e `REDEMET_API_KEY` são lidos do ambiente/`.env`,
   usados apenas em memória e nunca gravados em cache, manifesto, GeoJSON ou logs.
 - **Degradação graciosa.** Sem chave REDEMET o METAR vem da NOAA; sem DEM o build falha com
-  instrução clara (ou roda com Γ = 0); sem CDN do mapa base o mapa continua funcional sobre
-  fundo escuro; se o build falhar, o conjunto anterior permanece publicado.
+  instrução clara (ou roda com Γ = 0); sem cobertura da terra o mapa continua funcionando sem
+  diagnóstico/camadas temáticas; sem CDN do mapa base o mapa continua funcional sobre fundo
+  escuro; se o build falhar, o conjunto anterior permanece publicado.
+- **Diagnóstico não altera a interpolação.** Cobertura da terra, NDVI e rankings por bairro são
+  camadas descritivas; a única forma de usá-las no IDW é o modo experimental `--covariate`,
+  desligado por padrão e com fallback automático. LST do Landsat é validação, não insumo.
 
 ## Componentes do backend
 
 | Módulo | Responsabilidade |
 | --- | --- |
 | `ilhas_calor/config.py` | `Settings` (pydantic-settings), limiares e paletas das faixas absolutas e de anomalia, tiles SRTM e atribuições. |
-| `ilhas_calor/cli.py` | Comandos `ilhas dem`, `ilhas build` e `ilhas serve`; configura logging e silencia `httpx`/`httpcore` para não vazar URLs com segredos. |
-| `ilhas_calor/pipeline.py` | Orquestra fontes, sincronização, preenchimento de demonstração, troca atômica, geração das superfícies e do manifesto. |
+| `ilhas_calor/cli.py` | Comandos `ilhas dem`, `ilhas cobertura`, `ilhas build`, `ilhas lst` e `ilhas serve`; configura logging e silencia `httpx`/`httpcore` para não vazar URLs com segredos. |
+| `ilhas_calor/pipeline.py` | Orquestra fontes, sincronização, preenchimento de demonstração, covariável opcional, diagnósticos por bairro, troca atômica, geração das superfícies e do manifesto. |
 | `ilhas_calor/dem.py` | Download e leitura dos tiles HGT, amostragem bilinear, geração do raster de referência de 250 m e reamostragem para a grade do IDW. |
-| `ilhas_calor/geo.py` | Limite municipal, bairros, projeções (`EPSG:4326` ↔ `EPSG:31983`), grade regular e índice espacial de bairros. |
+| `ilhas_calor/landcover.py` | Comando `cobertura`: Uso do Solo 2019 (ArcGIS/data.rio/IPP), ESA WorldCover 2021, NDVI Sentinel-2 L2A, raster de referência de 250 m e metadados; sonda e registra o bloqueio do MapBiomas. |
+| `ilhas_calor/diagnostics.py` | Estatísticas por bairro, correlações (Pearson/Spearman/parcial), estratos de cobertura e resfriamento relativo tarde→noite. |
+| `ilhas_calor/lst.py` | Comando `lst`: busca Landsat 8/9 no Planetary Computer, recorta ST_B10 + QA_PIXEL, agrega LST a 250 m e compara o padrão espacial com o snapshot do ar e a cobertura. |
+| `ilhas_calor/processing/covariate.py` | Covariável experimental: suavização em disco de 500 m, regressão ridge padronizada, sinais físicos, limite de efeito e LOO reajustado por dobra. |
+| `ilhas_calor/geo.py` | Limite municipal, bairros, projeções (`EPSG:4326` ↔ `EPSG:31983`), grade regular, índice espacial de bairros e atribuição de células aos bairros. |
 | `ilhas_calor/models.py` | `Station`, `Observation` e serialização das propriedades das estações no GeoJSON. |
 | `ilhas_calor/timeutil.py` | Fuso `America/Sao_Paulo`, UTC, IDs de snapshot (`YYYYMMDDTHHMM`), arredondamento de horários. |
 | `ilhas_calor/processing/idw.py` | IDW vetorizado, LOO clássico, LOO com lapse e distância até a estação mais próxima (`cKDTree`). |
@@ -104,10 +114,18 @@ Princípios:
    **no município**, entram os sensores sintéticos mais distantes das observações reais até
    completar 12. Estações de borda não contam para a meta.
 6. **Superfície** — DEM + lapse rate (Γ fixo, empírico ou, no modo experimental `sounding`,
-   Γ da sondagem dentro da janela de 12 h) → IDW dos resíduos → grade; contornos absolutos e de
-   anomalia; recorte pelo limite municipal; simplificação de 18 m em UTM.
-7. **Publicação** — GeoJSONs e manifesto são escritos em diretório temporário; o diretório
-   `data/processed/` é trocado por `rename` e o backup temporário é removido.
+   Γ da sondagem dentro da janela de 12 h) → IDW dos resíduos → grade. Com `--covariate
+   urban|ndvi|both` (experimental), tenta-se α − Γz + Σβ·f + IDW dos resíduos, com fallback
+   registrado; contornos absolutos e de anomalia; recorte pelo limite municipal; simplificação
+   de 18 m em UTM.
+7. **Diagnóstico por bairro** — se `rio_cobertura_250m.npz` existe, agrega-se a grade por
+   bairro (médias de células de 250 m), calculam-se correlações, estratos e o JSON
+   `bairros.json` do snapshot. Ao final, o resfriamento relativo tarde→noite é calculado para
+   o dia mais recente com as duas janelas. A covariável usa os mesmos canais de cobertura
+   (buffer de 500 m), mas nunca sensores demo no ajuste.
+8. **Publicação** — GeoJSONs, `bairros.json`, `manifest.json` (com `landcover`, `covariate`,
+   `context.diagnostics` e `context.lst_validation` quando houver) são escritos em diretório
+   temporário; `data/processed/` é trocado por `rename` e o backup temporário é removido.
 
 ## Modelo de dados
 
@@ -122,14 +140,20 @@ Blocos principais:
   Γ padrão e nota metodológica.
 - `anomaly`: limiares, faixas com rótulo/rótulo curto/cor, base (`mean_area_weighted_surface_c`)
   e descrição.
+- `landcover`: disponibilidade, fonte principal, atribuição, canais, sonda do MapBiomas
+  (bloqueado HTTP 403), Uso do Solo 2019, concordância com WorldCover 2021, cenas NDVI, médias
+  no município, avisos e nota.
+- `covariate`: modo (`off`/`urban`/`ndvi`/`both`), disponibilidade, snapshots ativos/total,
+  λ do ridge, efeito máximo, raio de suavização, mínimo de estações e nota.
 - `bands`: 9 faixas absolutas de 2 °C (`<22` até `≥36`).
 - `snapshots[]`: metadados por horário (ver abaixo).
 - `sources`: catálogo de fontes exibido no diálogo “Fontes e método”.
 - `context`: `open_meteo` (status), `metar_provider`, `aerodrome_bulletins` (`provider` +
   `aerodromes[ICAO]` com nome, coordenadas, categoria, tempo, `taf` — `valid_from`, `valid_to`,
-  `max_c`, `max_at`, `min_c`, `min_at` — e `warnings[]`) e `sounding` (estação 83746, horário
-  UTC, superfície, Γ, R², inversão, níveis e perfil) ou `null`.
-- `build`: modo, opções, TTL, `sources_status[]` (inclui `redemet_taf` e `redemet_temp`) e avisos.
+  `max_c`, `max_at`, `min_c`, `min_at` — e `warnings[]`), `sounding` (estação 83746, horário
+  UTC, superfície, Γ, R², inversão, níveis e perfil) ou `null`, `diagnostics` (disponível,
+  `night_cooling` e nota) e `lst_validation` (resumo da validação com Landsat ou `null`).
+- `build`: modo, opções, TTL, `sources_status[]` (inclui `redemet_taf`, `redemet_temp`) e avisos.
 
 Campos de cada snapshot (os mais usados):
 
@@ -147,7 +171,9 @@ Campos de cada snapshot (os mais usados):
 | `city_mean_c` | Média da área municipal usada como base da anomalia. |
 | `anomaly_min_c`, `anomaly_max_c` | Extremos da anomalia. |
 | `band_area_km2`, `anomaly_area_km2` | Área de cada faixa presente, indexada pelo número da faixa. |
-| `validation` | LOO nas estações reais do município: `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `n`, `baseline_mae_c`, `elevation_adjusted`. |
+| `validation` | LOO nas estações reais do município: `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `n`, `baseline_mae_c`, `elevation_adjusted`, `elevation_only_mae_c`, `covariate_mae_c`, `covariate_adjusted`. Com covariável ativa, `mae_c` é o LOO dela. |
+| `covariate` | Modo, se está ativa, motivo do fallback, nº de estações reais, termos (coeficientes), R², LOO e faixa do efeito na grade. |
+| `bairros_url`, `diagnostics` | Caminho do `bairros.json` e resumo (`correlations`, `strata`, `bairros_count`) ou `null` sem cobertura. |
 | `lapse_rate_c_per_km`, `lapse_source`, `empirical_lapse_c_per_km` | Γ aplicado, origem (`fixed`/`regression`/`sounding`/`disabled`) e diagnóstico empírico do horário. |
 | `max_lag_minutes` | Maior defasagem entre observação e horário de referência. |
 | `max_distance_km`, `mean_distance_km` | Distância de células do município até a estação mais próxima. |
@@ -166,14 +192,18 @@ Campos de cada snapshot (os mais usados):
   `neighborhood`, `operator_id`, `description` e, para METAR, os campos de previsão
   `taf_max_c`, `taf_max_at`, `taf_min_c`, `taf_min_at`, `taf_valid_to`, `aerodrome_category`,
   `aerodrome_weather`, `aerodrome_warnings`.
+- `bairros.json`: `snapshot_id`, horário, `city_mean_c`, `correlations` (Pearson, Spearman,
+  parcial controlando altitude), `strata` (urbanos/arbóreos altos e baixos) e `bairros[]` com
+  name/region, área, anomalia média/mín/máx, temperatura média, altitude média, frações de
+  cobertura e NDVI. Gerado apenas quando `rio_cobertura_250m.npz` existe.
 
 ## Armazenamento
 
 | Caminho | Conteúdo | Versionado? |
 | --- | --- | --- |
-| `data/reference/` | Limite e bairros simplificados, DEM 250 m + metadados, cadastros Alerta/INMET/METAR. | Sim |
-| `data/raw/` | Caches brutos: HTML do Alerta, JSON do INMET, METAR (REDEMET/NOAA), Status/TAF (`redemet/status`), sondagem TEMP (`redemet/temp`), Open-Meteo, tiles SRTM. | Não |
-| `data/processed/` | Manifesto, GeoJSONs por snapshot, limites para o frontend. | Não |
+| `data/reference/` | Limite e bairros simplificados, DEM 250 m + meta, cobertura/NDVI 250 m + meta (`rio_cobertura_250m.*`), LST 250 m + meta + validação (`rio_lst_*`), cadastros Alerta/INMET/METAR e sondagem. | Sim |
+| `data/raw/` | Caches brutos: HTML do Alerta, JSON do INMET, METAR (REDEMET/NOAA), Status/TAF (`redemet/status`), sondagem TEMP (`redemet/temp`), Open-Meteo, tiles SRTM, Uso do Solo/WorldCover/NDVI (`cobertura/`) e cenas LST (`lst/`). | Não |
+| `data/processed/` | Manifesto, GeoJSONs e `bairros.json` por snapshot, limites para o frontend. | Não |
 | `data/sensors.csv` | Sensores próprios do operador. | Não |
 | `web/dist/` | Build de produção do frontend. | Não |
 | `.env` | Credenciais e ajustes locais. | Não (permissão 600) |
@@ -208,18 +238,26 @@ Campos de cada snapshot (os mais usados):
 
 Arquivos em `web/src`:
 
-- `main.ts`: estado da aplicação, linha do tempo, modos, polling do manifesto, diálogo,
-  estatísticas, legenda e textos. Toda a interface é atualizada a partir do snapshot ativo.
-- `map.ts`: criação do mapa, fontes e camadas MapLibre, expressões de cor por faixa, popups e
-  enquadramento responsivo (padding considera o painel lateral ou a bottom sheet).
-- `api.ts`: cliente HTTP tipado para manifesto, snapshots (por modo) e bairros.
+- `main.ts`: estado da aplicação, linha do tempo, modos, camada temática, polling do
+  manifesto, diálogo de fontes, diálogo de diagnóstico por bairro (tabela ordenável),
+  estatísticas, legenda e textos.
+- `map.ts`: criação do mapa, fontes e camadas MapLibre, expressões de cor por faixa, camada
+  coroplética por bairro, popups de estação/faixa/bairro e enquadramento responsivo.
+- `overlays.ts`: escalas, rótulos e formatação das camadas temáticas (anomalia por bairro,
+  cobertura urbana, arborização, NDVI).
+- `api.ts`: cliente HTTP tipado para manifesto, snapshots (por modo), bairros e
+  `bairros.json` de diagnóstico.
 - `format.ts`: formatação `pt-BR`, rótulos curtos, anomalia com sinal, faixa dominante e selo
   de atualidade.
-- `types.ts`: contrato TypeScript do manifesto schema 2, faixas e propriedades.
+- `types.ts`: contrato TypeScript do manifesto schema 2, faixas, covariável, cobertura,
+  diagnóstico e validação LST.
 
-Camadas do mapa (de baixo para cima): `bairros-line` (opcional), `surface-fill`,
-`surface-outline`, `municipio-line`, `stations-halo`, `stations-demo-ring`,
-`stations-border-ring`, `stations-circle`, `stations-label` (a partir do zoom 9,6).
+Camadas do mapa (de baixo para cima): `bairros-fill` (camada temática, oculta no modo IDW),
+`bairros-line` (opcional), `surface-fill`, `surface-outline`, `municipio-line`,
+`stations-halo`, `stations-demo-ring`, `stations-border-ring`, `stations-circle`,
+`stations-label` (a partir do zoom 9,6). Quando uma camada temática está ativa, a superfície
+IDW é ocultada e a legenda passa a mostrar a escala da cobertura/anomalia por bairro; os
+popups de bairro exibem anomalia, temperatura, cobertura, NDVI e altitude.
 
 Decisões de interface:
 
@@ -233,8 +271,14 @@ Decisões de interface:
   significativo e bloco “Previsão TAF (não é medição)” com máxima/mínima previstas e avisos de
   aeródromo; popups de estações Alerta/sensores mostram “—” quando o campo não se aplica.
 - Diálogo “Fontes e método”: lista TAF por aeródromo, cartão da sondagem TEMP (Γ, R², inversão
-  e gráfico SVG de temperatura/ponto de orvalho × altitude) e status das fontes
-  `redemet_taf`/`redemet_temp`.
+  e gráfico SVG de temperatura/ponto de orvalho × altitude), cartão de validação com LST do
+  Landsat, detalhes de cobertura/covariável e status das fontes.
+- Card compacto “Diagnóstico por bairro” no painel (r urbano, r arbóreo, r NDVI) e diálogo
+  próprio com cartões de correlação, estratos, resfriamento relativo e tabela de 167 bairros
+  ordenável por qualquer coluna.
+- Seletor “Camada temática” (Nenhuma / Anomalia por bairro / Cobertura urbana / Arborização /
+  NDVI) aparece só quando `manifest.landcover.available` é verdadeiro; a escolha é preservada
+  ao trocar o horário.
 - `#debug` na URL expõe `window.__ilhasMap` para testes de interface; não altera a experiência
   normal.
 - O worker do MapLibre 6 é emitido pelo Vite via import `?url` e registrado com
@@ -254,6 +298,10 @@ Decisões de interface:
 | Sondagem TEMP como diagnóstico e modo `sounding` experimental | Gradiente real da baixa troposfera e detecção de inversão sem custo alto (cache de 6 h). | Apenas Galeão, 2×/dia; Γ superfície–850 hPa pode diferir da camada urbana; janela de 12 h no modo sounding. |
 | Demonstração limitada a 12 pontos no município | Permite demonstrar a malha-alvo sem mascarar a ausência de sensores físicos. | Valores sintéticos não servem para análise; aparecem em avisos e popups. |
 | Sem banco de dados | O volume é pequeno (dezenas de GeoJSONs) e artefatos versionáveis por build simplificam deploy e cache. | Não há consulta histórica arbitrária; o histórico é o conjunto de snapshots gerados. |
+| Diagnóstico por bairro sem alterar o IDW | Explica o padrão espacial (cobertura, NDVI, altitude) sem comprometer a interpolação oficial; tabela e camadas são derivadas da grade de 250 m. | Correlações são descritivas; a cobertura municipal é de 2019 e o NDVI é uma mediana de 12 meses. |
+| Covariável experimental desligada por padrão | Com 10–13 estações, β é instável; o modo registra coeficientes/LOO e cai no modelo só com altitude quando o sinal é incoerente ou faltam estações. | Nos testes, NDVI piorou o LOO em todos os snapshots ativos e urbano foi rejeitado pelo sinal; não altera o mapa oficial. |
+| LST do Landsat apenas como validação | Corrobora o padrão superficial (forte relação com NDVI) sem misturar temperatura de superfície com ar a 2 m. | É uma cena de verão de outra data; a correlação geral com a anomalia do ar foi nula na captura. |
+| MapBiomas bloqueado → Uso do Solo 2019 + WorldCover | O bucket público do MapBiomas respondeu HTTP 403; as alternativas cobrem o município em alta resolução e estão disponíveis sem chave. | Cobertura de 2019 (municipal) e 2021 (WorldCover); a sonda do MapBiomas fica registrada nos metadados. |
 
 ## Como estender
 

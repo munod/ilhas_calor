@@ -176,6 +176,122 @@ projeto, sem registrar o segredo.
 - **Meteograma, radar, satélite, AMDAR e produtos de aviação** ficam registrados como Fase 3 /
   pesquisa futura; nada disso é dependência do build atual.
 
+## Atualização v4 — cobertura da terra, NDVI, covariável e LST (27/12/2026)
+
+Pesquisa e testes ao vivo para explicar o padrão espacial do mapa com cobertura da terra,
+NDVI, uso do solo municipal e temperatura de superfície. Nenhum segredo foi usado nessas
+fontes; todas são abertas.
+
+### Resultado das fontes
+
+| Fonte | Endpoint / arquivo | Situação em 27/12/2026 | Uso no projeto |
+| --- | --- | --- | --- |
+| MapBiomas Brasil C10 | `storage.googleapis.com/mapbiomas-public/initiatives/brasil/collection_10/lulc/coverage/brazil_coverage_2024.tif` | **HTTP 403** para acesso anônimo (AccessDenied). O espelho Source Cooperative declara os 6 GeoTIFFs (2019–2024), mas todos retornam 404; o item ArcGIS homônimo é apenas uma definição de serviço. | Sonda registrada em `landcover.mapbiomas`; **não usado**. |
+| Uso do Solo 2019 (data.rio/IPP) | `https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Cartografia/Uso_do_Solo/MapServer/10` | HTTP 200; 14.797 polígonos, 16 classes agregadas em 2 grupos; 1:10.000; outSR 31983. | **Fonte principal** das frações por célula de 250 m. |
+| ESA WorldCover 2021 v200 | `https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/ESA_WorldCover_10m_2021_v200_S24W045_Map.tif` | HTTP 200; 68,6 MB; 10 m; CC BY 4.0. | Conferência independente e fallback das frações. |
+| Sentinel-2 L2A (NDVI) | Earth Search STAC `https://earth-search.aws.element84.com/v1/search`; COGs `sentinel-cogs.s3.us-west-2.amazonaws.com` | HTTP 200, sem chave; 39 cenas com nuvens < 30% em 12 meses na tile 23KPQ. | **NDVI mediano** em 20 m, agregado a 250 m. |
+| Landsat 8/9 C2 L2 (LST) | Planetary Computer STAC `collections/landsat-c2-l2` + token SAS (`/api/sas/v1/token/landsateuwest/landsat-c2`) | HTTP 200; cenas de verão WRS 217/076; 8 candidatas processadas. | Validação espacial opcional (`ilhas lst`); **não entra no IDW**. |
+
+### Uso do Solo 2019 — data.rio / IPP
+
+- Consulta paginada (`resultOffset`, 1.000 feições por página, 15 páginas), `outFields=usoagregad,grupo,ano`,
+  `outSR=31983`, `maxAllowableOffset=2` (2 m) e `f=geojson`. Os brutos ficam em
+  `data/raw/cobertura/uso_solo_2019/`.
+- Classes agregadas: `usoagregad` traz 16 valores (residencial, comércio e serviços, transporte,
+  indústria, favela, lazer, institucional, não edificadas, arbórea e arbustiva, gramíneo-lenhosa,
+  agrícolas, hídricos, afloramentos rochosos, exploração mineral, sujeitas à inundação etc.);
+  `grupo` separa **Áreas urbanizadas** de **Áreas não urbanizadas**.
+- Mapeamento adotado: urbano = grupo urbanizado; arbóreo = “Cobertura arbórea e arbustiva”;
+  herbáceo/agrícola = “Cobertura gramíneo lenhosa” + “Áreas agrícolas”; água = “Corpos hídricos”;
+  solo exposto = “Afloramentos rochosos…” + “exploração mineral”; demais = outros.
+- Rasterização em subgrade de **10 m** (25 × 25 subcélulas por célula de 250 m) e contagem
+  exata por célula. Pixels por categoria no recorte: urbano 6.072.331; arbóreo 3.616.076;
+  herbáceo/agrícola 1.594.922; água 260.597; solo exposto 196.253; outros 298.860. Em células
+  com dados (dentro do município) as frações somam 1.
+- Médias dentro do município: **urbano 51,3%**, **arbóreo 29,2%**, NDVI 0,540.
+- Limitação: o mapa é de **2019** (1:10.000); mudanças recentes de cobertura não são capturadas.
+  O NDVI de 2025–2026 e o WorldCover 2021 ajudam a conferir o padrão atual.
+
+### ESA WorldCover 2021 — conferência
+
+- Tile `S24W045` (10 m, 3° × 3°), classes 10 (tree), 20 (shrub), 30 (grass), 40 (cropland),
+  50 (built-up), 60 (bare), 80 (water), 90 (wetland), 95 (mangrove). Frações de construído,
+  arbóreo (10 + 95) e água por célula de 250 m.
+- Concordância com o Uso do Solo 2019 nas células com dados: **r = 0,897** (urbano × built-up)
+  e **r = 0,855** (arbóreo × tree cover). É usado como conferência independente no diálogo e
+  como fallback se o serviço municipal falhar.
+
+### Sentinel-2 L2A — NDVI
+
+- Busca STAC por `bbox` do Rio, janela de 365 dias (`eo:cloud_cover < 60`) e coleção
+  `sentinel-2-l2a`; todas as cenas retornadas estavam na tile **23KPQ**. Foram encontradas 39
+  cenas com nuvens < 30%.
+- Seleção: uma cena por mês (a de menor cobertura de nuvens) e as demais pelas menores nuvens
+  até 12 cenas. Cada cena é lida em **20 m** (B04 vermelho, B08 NIR e SCL) e os pixels válidos
+  são apenas SCL 4 (vegetação), 5 (não vegetado) e 6 (água), com B04/B08 > 0. A janela escolhida
+  foi **27/12/2025 a 27/12/2026**; a cena de janeiro/2026 tinha apenas 0,78% de pixels válidos
+  no recorte (borda de faixa), mas as demais cobrem o município e a mediana por célula exige
+  ≥ 50% de pixels válidos em cada cena.
+- NDVI = (B08 − B04) / (B08 + B04), limitado a [−1, 1]; agregação por média em cada célula de
+  250 m; mediana entre as cenas válidas. `ndvi_valid_fraction` guarda a fração de cenas usadas.
+  Resultado: todas as células com dados têm NDVI; média municipal 0,540.
+- Brutos por cena em `data/raw/cobertura/ndvi/scenes/*.npz` (somas e contagens por célula).
+
+### Landsat 8/9 — validação com LST
+
+- Consulta STAC por cenas de verão (dez–mar) dos últimos 2 anos, plataformas `landsat-8/9`,
+  nuvens < 60%, ordenadas por cobertura de nuvens. Para cada candidata (até 8) lê-se
+  `lwir11` (ST_B10) e `qa_pixel` (janela de 30 m), converte-se `DN × 0,00341802 + 149 − 273,15`
+  e mascaram-se nuvem/sombra/neve e **água**.
+- O COG da cena `LC09_L2SP_217076_20250216_02_T1` veio com northing negativo e CRS EPSG:32623;
+  o pipeline soma 10.000.000 m ao eixo Y e usa EPSG:32723 (UTM 23S). A janela é agregada à
+  grade de 250 m com a transformação recortada.
+- Cena escolhida: `LC09_L2SP_217076_20250216_02_T1` (16/02/2025 12:52 UTC, ~09:52 local,
+  nuvens 0,37%, 98,6% das células do município válidas).
+- Resultado resumido (detalhes e limitações em [VALIDACAO_LST.md](VALIDACAO_LST.md)):
+  LST × NDVI tem Spearman **−0,845** nos bairros (−0,850 em 18.988 células); LST × anomalia
+  do ar no snapshot de 27/12/2026 10:00 tem Spearman **−0,008**; os 10 bairros mais quentes no
+  ar têm LST média +4,20 °C acima da média municipal contra +2,42 °C dos 10 mais frios.
+  A LST corrobora o NDVI como indicador de superfície, mas não valida ponto a ponto a
+  temperatura do ar (datas diferentes, rede esparsa, ar × superfície).
+- Como a cena e o snapshot do ar são de datas diferentes, a comparação usa anomalias espaciais
+  e é uma **corroboração**, não validação absoluta.
+
+### Diagnóstico por bairro e covariável — achados
+
+- **Correlações por bairro (27/12/2026, 20 snapshots de 01:00 a 19:00):** a correlação entre
+  anomalia do ar e fração urbana variou de **−0,41** (madrugada) a **+0,24** (manhã, 07–10 h),
+  voltando a ficar negativa à tarde/noite; controlando a altitude, o padrão se manteve. A
+  correlação com NDVI foi negativa na maior parte do dia, mais forte à tarde/noite
+  (**−0,58** às 13:00, **−0,64** às 16:00, **−0,65** às 18:45) e fraca de manhã (−0,055 às
+  07:00). A fração arbórea não teve sinal estável. Interpretação: o NDVI é a covariável de
+  cobertura mais consistente; a relação com “urbano” depende da hora, do vento/brisa e de como
+  a classe urbana se distribui entre litoral e oeste. Os números são descritivos e variam a
+  cada build; o painel mostra o valor do horário selecionado.
+- **Covariável experimental (`--covariate`):** em build de teste com os mesmos 20 snapshots:
+  - `urban`: ativa em **4/20** snapshots; nos demais, fallback por sinal incoerente (β urbano
+    negativo nos horários com ≥ 8 estações reais) ou por poucas estações (6–7 reais no fim da
+    tarde, mínimo 8);
+  - `ndvi`: ativa em **4/20**; em todos os casos o LOO ficou **pior** que o modelo apenas com
+    altitude (1,42 vs 1,24; 1,25 vs 1,10; 1,03 vs 0,90; 1,11 vs 0,98 °C);
+  - `both`: ativa em **0/20** (sinal incoerente do termo urbano).
+  Conclusão: o modo é útil para experimentação, mas não deve ser padrão; por isso
+  `ILHAS_COVARIATE_MODE=off` e o modelo oficial continua altitude + IDW dos resíduos.
+- **Resfriamento noturno:** definido como anomalia média da tarde (15–17 h) menos a da noite
+  (20–23 h) no mesmo dia; só é calculado quando o build tem snapshots nas duas janelas. No
+  build de 27/12/2026 até 19:00 ainda não havia janela noturna; o painel explica a ausência.
+
+### Reprodução
+
+```bash
+uv run ilhas cobertura        # Uso do Solo 2019 + WorldCover + NDVI (12 cenas) → rio_cobertura_250m.npz
+uv run ilhas lst              # cena Landsat + validação → rio_lst_250m.npz / rio_lst_validation.json
+uv run ilhas build --covariate ndvi    # teste do modo experimental (padrão: off)
+```
+
+Os brutos ficam em `data/raw/cobertura/` e `data/raw/lst/` (não versionados); as referências
+de 250 m e seus metadados são versionadas em `data/reference/` (CC BY 4.0 / dados públicos).
+
 ## 1. Alerta Rio / Geo-Rio
 
 ### 1.1 Página pública de estações
@@ -362,8 +478,9 @@ usado diretamente.
 - **Sensores próprios**: caminho recomendado para chegar aos 12–15 pontos físicos. O formato de
   importação está documentado no README.
 - **Temperatura de superfície (LST)** por satélite (Landsat/Sentinel): mede outra grandeza
-  (pele da superfície) e exigiria metodologia própria; não deve ser misturada com temperatura
-  do ar das estações.
+  (pele da superfície) e não deve ser misturada com temperatura do ar das estações. Desde a
+  atualização v4, a LST do Landsat 8/9 é usada apenas para validação espacial opcional
+  (`uv run ilhas lst`); ver [VALIDACAO_LST.md](VALIDACAO_LST.md).
 - **ZIPs históricos do INMET e download anual do Alerta Rio**: bons para linha de base
   climatológica, fora do escopo do mapa de snapshots atual.
 

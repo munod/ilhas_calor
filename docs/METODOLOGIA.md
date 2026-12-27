@@ -213,6 +213,97 @@ wᵢ(x) = 1 / dᵢ(x)^p,   p = 2 (padrão; configurável com --power)
   urbanas/portuárias positivas. Ela não é uma anomalia climática histórica (não subtrai
   normal climatológica).
 
+## 6A. Cobertura da terra, NDVI e diagnóstico por bairro
+
+O diagnóstico é **descritivo** e não altera o IDW. Ele cruza a anomalia térmica de cada
+horário com três camadas abertas, todas alinhadas à grade de 250 m (`EPSG:31983`):
+
+| Camada | Fonte / resolução | O que entra no raster de referência |
+| --- | --- | --- |
+| Uso e cobertura | Uso do Solo 2019 (data.rio/IPP, 1:10.000, 14.797 polígonos) | Frações de área urbana, arbórea, herbácea/agrícola, água, solo exposto e outros, obtidas por rasterização em 10 m e contagem exata de 25 × 25 subcélulas por célula. |
+| Conferência | ESA WorldCover 2021 v200 (10 m) | Frações de construído, arbóreo e água; concordância r = 0,90 (urbano) e r = 0,86 (arbóreo) com o uso do solo municipal. Também é fallback se o ArcGIS falhar. |
+| Vigor da vegetação | Sentinel-2 L2A (20 m, Earth Search/AWS) | NDVI = (B08 − B04)/(B08 + B04), máscara SCL {4, 5, 6}, mediana de até 12 cenas mensais em 12 meses; exige ≥ 50% de pixels válidos por célula em cada cena. |
+
+O **MapBiomas** foi o candidato inicial, mas o bucket público respondeu HTTP 403 para acesso
+anônimo em 27/12/2026; a tentativa fica registrada nos metadados e a fonte não é usada. O
+detalhamento das fontes, classes e testes está em `docs/FONTES.md` (atualização v4).
+
+**Raster de referência.** `data/reference/rio_cobertura_250m.npz` tem a mesma forma e eixos do
+DEM (153 × 292). Canais: `urban_fraction`, `tree_fraction`, `herbaceous_fraction`,
+`water_fraction`, `bare_fraction`, `other_fraction`, `ndvi_mean`, `ndvi_valid_fraction`,
+`wc_built_fraction`, `wc_tree_fraction` e `wc_water_fraction`. O JSON de metadados guarda
+fontes, datas, mapeamento de classes, concordância com o WorldCover, cenas NDVI usadas,
+checksum e avisos. Gera-se com `uv run ilhas cobertura`; o build normal só lê o `.npz` (sem
+rede).
+
+**Estatística por bairro.** Para cada snapshot, as células de 250 m com centro dentro de cada
+bairro são agregadas por média simples (células de igual área): temperatura média, anomalia
+média, anomalia mínima/máxima, altitude média, frações de cobertura e NDVI. Células sem bairro
+ou sem cobertura ficam fora das médias. O total de bairros com células é 167; nas correlações
+entram apenas bairros com área ≥ 0,5 km² (159 no build de referência).
+
+**Correlações.** Para cada horário calcula-se, entre bairros:
+
+- Pearson e Spearman da anomalia média com `urban_fraction`, `tree_fraction`, `ndvi_mean` e
+  `mean_elevation_m`;
+- correlação parcial com cobertura controlando a altitude média do bairro
+  (`r_xy·z = (r_xy − r_xz·r_yz) / sqrt((1 − r_xz²)(1 − r_yz²))`);
+- anomalia média por estrato de célula: urbano ≥ 80% e < 40%; arbóreo ≥ 50% e < 10%;
+- **resfriamento relativo**: para o dia mais recente que tenha ao menos um snapshot entre
+  15–17 h e outro entre 20–23 h, `anomaly_drop = anomalia_tarde − anomalia_noite` por bairro
+  (positivo = o bairro perde mais anomalia à noite, ou seja, resfria relativamente mais rápido);
+  também é guardada a queda absoluta de temperatura. Sem as duas janelas, o campo fica ausente
+  e o painel informa o motivo.
+
+> **Leitura correta:** bairros vizinhos não são amostras independentes (autocorrelação
+> espacial); por isso não são reportados p-valores, apenas tamanho de efeito. A altitude é
+> confundidor forte (florestas estão nos maciços) e entra nas correlações parciais. Em
+> 27/12/2026 o NDVI foi a variável mais consistente (correlação negativa, mais forte à
+> tarde/noite), enquanto a correlação com a fração urbana mudou de sinal ao longo do dia
+> (−0,41 na madrugada, +0,24 às 10:00, negativa à tarde/noite). Os valores são recalculados a
+> cada build.
+
+Os resultados ficam em `snapshots/{id}/bairros.json` (tabela e resumos), no manifesto do
+snapshot (`diagnostics`) e em `context.diagnostics.night_cooling`. As camadas temáticas do mapa
+(anomalia por bairro, cobertura urbana, arborização e NDVI) usam a mesma tabela; o seletor só
+aparece quando a cobertura está disponível.
+
+## 6B. Covariável na interpolação (experimental)
+
+O modo `--covariate off|urban|ndvi|both` (padrão **off**) estende o modelo de resíduos:
+
+```text
+T(x) = α − Γ·z(x) + Σ β_k·f_k(x) + IDW(r)(x),    r_i = T_i − modelo(x_i)
+```
+
+- **Covariáveis:** `f_urban(x)` = fração urbana e `f_ndvi(x)` = NDVI, ambas suavizadas em
+  disco de raio **500 m** (média móvel que ignora NaNs; grade de 13 células na resolução de
+  250 m). A suavização é usada tanto na grade quanto nas estações, para coerência espacial.
+- **Ajuste:** apenas em **estações reais** (cidade e borda; sensores de demonstração nunca
+  entram em α ou β). Reduz-se `y_i = T_i + Γ·z_i` e ajusta-se `y = α + Σ β_k·z_fk`, com
+  covariáveis padronizadas (média 0, desvio 1 nas estações de treino) e regularização ridge
+  `λ = 1` (intercepto não penalizado). `α` é a média de `y` nas estações reais; o efeito das
+  covariáveis na grade é limitado a **±4 °C**.
+- **Salvaguardas (fallback para altitude + IDW, com motivo registrado):** menos de 8 estações
+  reais; menos de 3 reais no município; covariável com desvio-padrão abaixo de 0,08 (urbano)
+  ou 0,05 (NDVI); sinal estimado contra a expectativa física (β urbano ≥ 0, β NDVI ≤ 0);
+  LOO indisponível. Cada snapshot guarda `covariate.active`, `reason`, termos, `r2`,
+  coeficientes e o LOO.
+- **Reconstrução:** os resíduos de todas as estações usadas no IDW (inclusive demo e borda)
+  são calculados em relação ao modelo ajustado; a grade recebe `α − Γ·z(x) + efeito(x)`,
+  limitado, mais o IDW dos resíduos. Com β = 0, o modelo é o mesmo do lapse atual, exceto que
+  α passa a ser a média apenas das estações reais.
+- **Validação LOO:** para cada estação avaliada, o modelo é **reajustado sem ela** (α e β com
+  as demais estações reais) e a previsão é feita no ponto retirado; `validation.mae_c` passa a
+  ser o LOO com covariável, `elevation_only_mae_c` é o LOO só com altitude e `baseline_mae_c`
+  é o IDW puro. O campo `validation.covariate_adjusted` indica se a covariável foi aplicada.
+- **Resultado do teste (20 snapshots de 27/12/2026):** `urban` ativo em 4/20 (sinal incoerente
+  nos demais horários com ≥ 8 estações; fallback por falta de estações à tarde/noite);
+  `ndvi` ativo em 4/20, mas com LOO pior que o modelo só com altitude em todos
+  (1,42 vs 1,24; 1,25 vs 1,10; 1,03 vs 0,90; 1,11 vs 0,98 °C); `both` ativo em 0/20. Com
+  10–13 pontos reais, o risco de sobreajuste é alto; por isso o modo permanece experimental,
+  desligado por padrão, e não é usado para alterar o mapa oficial.
+
 ## 7. Validação e incerteza
 
 ### 7.1 Leave-one-out (LOO)
@@ -236,6 +327,34 @@ wᵢ(x) = 1 / dᵢ(x)^p,   p = 2 (padrão; configurável com --power)
   Acima de 6 km, o card é destacado e um aviso é adicionado ao snapshot.
 - `max_lag_minutes` registra a maior defasagem entre leitura e horário de referência; acima de
   5 min, gera aviso. Em 27/12 17:15, METAR/INMET de 17:00 entram com 15 min de defasagem.
+
+### 7.3 Validação espacial com LST (Landsat 8/9)
+
+- **Papel:** validação independente e opcional (`uv run ilhas lst`), fora do build e do IDW.
+  Mede **temperatura de superfície**, não temperatura do ar a 2 m; serve para confrontar o
+  padrão espacial do mapa e da cobertura da terra.
+- **Cena:** Landsat 8/9 Collection 2 Level-2, banda `ST_B10` (30 m), catálogo STAC do
+  Planetary Computer; cenas de verão (dez–mar) dos últimos dois anos, ordenadas por nuvens,
+  até 8 candidatas, escolhendo a primeira com ≥ 55% das células do município válidas.
+- **Máscara e conversão:** `QA_PIXEL` remove nuvem, cirrus, nuvem dilatada, sombra e neve;
+  água (bit 7) é excluída; `T(°C) = DN × 0,00341802 + 149 − 273,15`. A cena de referência
+  (16/02/2025 12:52 UTC, ~09:52 local) teve 98,6% das células válidas. O COG veio com northing
+  negativo rotulado como EPSG:32623; o pipeline o corrige para UTM 23S somando 10.000.000 m.
+- **Comparação:** agrega-se a LST à grade de 250 m (média e fração válida ≥ 50%) e comparam-se
+  **anomalias espaciais** (desvio da média municipal) com o snapshot do ar de relógio local
+  mais próximo da passagem (aqui, 27/12/2026 10:00, diferença de 8 min) e com a cobertura.
+- **Métricas:** Spearman/Pearson entre bairros (área ≥ 1 km² e ≥ 4 células válidas),
+  correlação parcial controlando altitude, correlações em células de 250 m e contraste entre
+  os 10 bairros mais quentes e os 10 mais frios (por ar e por LST).
+- **Resultado (captura de 27/12/2026):** 138 bairros; LST × NDVI Spearman **−0,845** nos
+  bairros (−0,850 em 18.988 células); LST × anomalia do ar **−0,008**; LST × urbano −0,273;
+  LST × altitude −0,551. Os 10 bairros mais quentes no ar tiveram LST +4,20 °C contra
+  +2,42 °C dos 10 mais frios (+1,78 °C). Conclusão: a LST corrobora o NDVI como indicador de
+  superfície, mas não valida ponto a ponto a temperatura do ar (datas diferentes, rede esparsa,
+  ar × superfície). O cartão aparece no diálogo “Fontes e método” quando há validação.
+- **Limitações:** uma cena de verão não representa a climatologia; datas diferentes entre cena
+  e snapshot; resolução nativa de 30 m (100 m no sensor); correlações espacialmente
+  autocorrelacionadas. Detalhes em [VALIDACAO_LST.md](VALIDACAO_LST.md).
 
 ## 8. Limitações e uso responsável
 
@@ -261,17 +380,40 @@ wᵢ(x) = 1 / dᵢ(x)^p,   p = 2 (padrão; configurável com --power)
    diferente do gradiente local da camada urbana, e inversões noturnas/da manhã reduzem a
    validade do lapse. O modo `sounding` é experimental e limitado a 12 h após o lançamento.
 
+10. **Cobertura da terra:** as frações urbanas/arbóreas vêm do Uso do Solo **2019**
+    (1:10.000) e o WorldCover é de 2021; o NDVI é uma mediana de 12 meses (2025–2026). O
+    MapBiomas C10 não estava acessível (HTTP 403) e não foi usado. As camadas explicam o padrão
+    espacial, mas não capturam mudanças recentes de uso do solo.
+11. **Diagnóstico por bairro:** correlações entre bairros são descritivas e não provam
+    causalidade; a autocorrelação espacial infla a aparente significância. O sinal da fração
+    urbana varia ao longo do dia e o NDVI é a variável mais consistente. O resfriamento noturno
+    só existe quando o build contém snapshots da tarde e da noite no mesmo dia.
+12. **Covariável experimental:** com 10–13 estações reais, o ajuste de β é instável e o LOO
+    pode piorar; o modo não é padrão, faz fallback com frequência e não deve ser interpretado
+    como relação causal entre cobertura e temperatura do ar.
+13. **Validação com LST:** mede temperatura de superfície de uma cena de verão de outra data;
+    não é validação absoluta da temperatura do ar. A correlação geral com a anomalia do ar foi
+    nula na captura; apenas o contraste entre extremos e a forte relação com o NDVI foram
+    coerentes.
+14. **WorldCover e NDVI:** o WorldCover é usado como conferência/fallback; o NDVI pode ter
+    lacunas em células com poucas cenas válidas (nuvens/faixa) e não distingue árvore de
+    gramado sozinho — por isso é lido junto com as frações do uso do solo.
+
 ## 9. Reprodutibilidade
 
 ```bash
 uv sync
 uv run ilhas dem          # opcional: regenera o DEM de referência a partir dos tiles
+uv run ilhas cobertura    # opcional: regenera cobertura/NDVI (Uso do Solo 2019 + WorldCover + Sentinel-2)
 uv run ilhas build        # coleta + processamento + manifesto
-uv run pytest -q          # 46 testes
+uv run ilhas lst          # opcional: validação espacial com LST do Landsat 8/9
+uv run pytest -q          # 64 testes
 ```
 
-- Cadastros e geometrias em `data/reference/` são versionados; dados brutos e processados não.
-- O DEM inclui checksum SHA-256 e metadados em `data/reference/rio_dem_250m_meta.json`.
+- Cadastros, geometrias, DEM, cobertura/NDVI e LST de referência em `data/reference/` são
+  versionados; dados brutos e processados não. Cada raster de referência tem checksum SHA-256
+  e metadados JSON (`rio_dem_250m_meta.json`, `rio_cobertura_250m_meta.json`,
+  `rio_lst_250m_meta.json`).
 - Sensores de demonstração são determinísticos (curva diurna + deslocamentos fixos), mas o
   conjunto de snapshots depende dos dados reais coletados no momento do build.
 
@@ -294,3 +436,8 @@ uv run pytest -q          # 46 testes
   <https://tempo.inmet.gov.br/TabelaEstacoes/>.
 - data.rio — Limites administrativos: <https://www.data.rio/>.
 - Alerta Rio / Geo-Rio: <https://websempre.rio.rj.gov.br/estacoes/>.
+
+- Uso do Solo 2019 (data.rio / IPP): <https://pgeo3.rio.rj.gov.br/arcgis/rest/services/Cartografia/Uso_do_Solo/MapServer/10>.
+- ESA WorldCover 2021 v200: <https://esa-worldcover.s3.eu-central-1.amazonaws.com/v200/2021/map/>.
+- Sentinel-2 L2A / Earth Search: <https://earth-search.aws.element84.com/v1>.
+- Landsat Collection 2 Level-2 / Planetary Computer: <https://planetarycomputer.microsoft.com/dataset/landsat-c2-l2>.

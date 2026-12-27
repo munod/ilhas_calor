@@ -52,13 +52,15 @@ Blocos de topo:
 | `generated_at` | Instante UTC do build em ISO 8601 (`Z`). |
 | `timezone` | `America/Sao_Paulo`. |
 | `municipality` | `name`, `bounds_wgs84` `[oeste, sul, leste, norte]`, `center`. |
-| `interpolation` | `method`, `name`, `power`, `grid_spacing_m`, `crs`, `min_stations_for_surface`, `bands_thresholds_c`, `clip`, `validation`. |
+| `interpolation` | `method`, `name`, `power`, `grid_spacing_m`, `crs`, `min_stations_for_surface`, `bands_thresholds_c`, `clip`, `validation`, `covariate_mode`. |
 | `elevation` | `enabled`, `source`, `url`, `attribution`, `tiles[]`, `reference_spacing_m`, `lapse_mode`, `default_lapse_rate_c_per_km`, `note`. |
 | `anomaly` | `thresholds_c`, `bands[]`, `baseline`, `description`. |
+| `landcover` | `available`, `source`, `attribution`, `channels[]`, `mapbiomas` (status/used), `uso_solo_2019` (available/year), `worldcover_2021` (year/agreement), `ndvi` (provider/window/scenes_used), `stats` (médias no município), `warnings[]`, `note`. |
+| `covariate` | `mode`, `default`, `available`, `active_snapshots`, `total_snapshots`, `ridge_lambda`, `max_effect_c`, `smooth_radius_m`, `min_real_stations`, `note`. |
 | `bands[]` | Faixas absolutas: `index`, `min_c`, `max_c`, `label`, `short`, `color`. |
 | `snapshots[]` | Lista ordenada por horário; o último é o mais recente. |
 | `latest_snapshot_id` | ID do snapshot mais recente. |
-| `context` | `open_meteo` (status/horas), `metar_provider` (`REDEMET`, `Aviation Weather Center (NOAA)` ou `null`), `aerodrome_bulletins` (TAF/avisos/categoria por ICAO) e `sounding` (sondagem TEMP do Galeão ou `null`). |
+| `context` | `open_meteo` (status/horas), `metar_provider` (`REDEMET`, `Aviation Weather Center (NOAA)` ou `null`), `aerodrome_bulletins` (TAF/avisos/categoria por ICAO), `sounding` (sondagem TEMP do Galeão ou `null`), `diagnostics` (`available`, `night_cooling`, `note`) e `lst_validation` (resumo da validação Landsat ou `null`). |
 | `sources[]` | Catálogo para o diálogo de fontes: `id`, `name`, `url`, `license`, `note`. |
 | `build` | `mode`, `demo_sensors`, `force_refresh`, `cache_ttl_minutes`, `has_border_stations`, `sources_status[]`, `warnings[]`. |
 | `disclaimer` | Texto de limitação exibido no diálogo. |
@@ -84,7 +86,10 @@ Blocos de topo:
 | `anomaly_min_c`, `anomaly_max_c` | number | Extremos da anomalia. |
 | `band_area_km2` | objeto | Área por índice de faixa absoluta presente. |
 | `anomaly_area_km2` | objeto | Área por índice de faixa de anomalia presente. |
-| `validation` | objeto | `n`, `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `baseline_mae_c`, `elevation_adjusted`. |
+| `validation` | objeto | `n`, `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `baseline_mae_c`, `elevation_adjusted`, `elevation_only_mae_c`, `covariate_mae_c`, `covariate_adjusted`. Com covariável ativa, `mae_c` é o LOO dela. |
+| `covariate` | objeto \| null | Modo, `active`, `reason` do fallback, `n_real`, `n_city_real`, `terms[]` (`name`, `label`, `coef_per_unit`, `coef_std`, `mean`, `std`), `r2`, `loo_mae_c`, `elevation_only_mae_c`, `pure_idw_mae_c`, `effect_min_c`, `effect_max_c`, `effect_clipped`. |
+| `diagnostics` | objeto \| null | Resumo do diagnóstico: `correlations` (Pearson, Spearman, parcial controlando altitude, `n_bairros`), `strata` (high_urban, low_urban, high_tree, low_tree) e `bairros_count`. `null` sem cobertura da terra. |
+| `bairros_url` | string \| null | Caminho relativo do `bairros.json` deste snapshot. |
 | `lapse_rate_c_per_km` | number | Γ aplicado no snapshot. |
 | `lapse_source` | string | Origem do Γ: `fixed`, `regression`, `sounding` (experimental) ou `disabled`. |
 | `empirical_lapse_c_per_km` | number \| null | Γ estimado por regressão (diagnóstico). |
@@ -214,6 +219,50 @@ Propriedades por feição:
 `context.sounding` é `null` sem chave REDEMET/cache; `aerodrome_bulletins.aerodromes` fica `{}`.
 O Γ da sondagem só é aplicado no modo `sounding` (experimental) para snapshots entre `valid_at` e
 12 h depois; nos demais modos é apenas diagnóstico.
+
+### `GET /api/snapshots/{id}/bairros.json`
+
+Diagnóstico descritivo por bairro para o snapshot (`application/json`, `no-cache`). Só existe
+quando o build tinha `data/reference/rio_cobertura_250m.npz`; caso contrário, a rota responde
+404 e `snapshot.bairros_url` é `null`.
+
+```bash
+curl -s http://127.0.0.1:8765/api/snapshots/20261227T1900/bairros.json
+```
+
+| Campo | Conteúdo |
+| --- | --- |
+| `snapshot_id`, `reference_time`, `reference_time_utc`, `label_time`, `label_date` | Identificação do horário. |
+| `city_mean_c` | Média da cidade usada como base da anomalia. |
+| `correlations` | `n_bairros`, `min_area_km2`, `pearson` e `spearman` (`urban`, `tree`, `ndvi`, `elevation`), `partial_controlling_elevation` (`urban`, `tree`, `ndvi`) e `note`. |
+| `strata` | `high_urban`, `low_urban`, `high_tree`, `low_tree`: `label`, `area_km2`, `mean_anomaly_c`, `mean_temp_c`, `n_cells`. |
+| `bairros[]` | `name`, `region`, `admin_region`, `area_km2`, `cell_count`, `mean_temp_c`, `mean_anomaly_c`, `min_anomaly_c`, `max_anomaly_c`, `mean_elevation_m`, `urban_fraction`, `tree_fraction`, `herbaceous_fraction`, `water_fraction`, `ndvi_mean`, `ndvi_valid_fraction`, `wc_built_fraction`, `wc_tree_fraction`. |
+
+As correlações são descritivas (sem p-valor) e os bairros não são amostras independentes. O
+resfriamento relativo tarde→noite fica em `manifest.context.diagnostics.night_cooling`:
+
+```json
+{
+  "available": true,
+  "date": "2026-12-27",
+  "afternoon_hours": ["16:00", "17:00"],
+  "night_hours": ["21:00", "22:00"],
+  "by_bairro": {
+    "Irajá": {
+      "afternoon_anomaly_c": 2.1,
+      "night_anomaly_c": 0.9,
+      "anomaly_drop_c": 1.2,
+      "afternoon_temp_c": 33.4,
+      "night_temp_c": 27.1,
+      "temp_drop_c": 6.3
+    }
+  }
+}
+```
+
+`anomaly_drop_c` positivo indica que o bairro perde mais anomalia à noite (resfria
+relativamente mais rápido). Sem snapshots nas duas janelas no mesmo dia, `available` é `false`
+e `reason` explica o motivo.
 
 ### `GET /api/bairros.geojson` e `GET /api/municipio.geojson`
 

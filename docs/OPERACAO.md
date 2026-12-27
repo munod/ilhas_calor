@@ -70,6 +70,7 @@ Todas podem ficar em `.env` (não versionado) ou no ambiente do processo.
 | `ILHAS_DEMO_SENSORS` | `true` | Inclui sensores sintéticos para completar 12 pontos no município. Use `false` em produção com rede real suficiente. |
 | `ILHAS_LAPSE_RATE_C_PER_KM` | `6.5` | Γ da correção altimétrica. `0` desativa a correção. |
 | `ILHAS_LAPSE_MODE` | `fixed` | `fixed` (Γ acima), `regression` (Γ empírico por snapshot, com salvaguardas) ou `sounding` (experimental: Γ da sondagem TEMP do Galeão por até 12 h após o lançamento; fallback fixo). |
+| `ILHAS_COVARIATE_MODE` | `off` | Covariável experimental na interpolação: `off`, `urban`, `ndvi` ou `both`. Usa cobertura/NDVI em buffer de 500 m, só com estações reais e fallback para altitude + IDW; ver `docs/METODOLOGIA.md` (6B). |
 | `ILHAS_CACHE_TTL_MINUTES` | `15` | TTL do cache bruto de METAR/REDEMET/NOAA e de Status/TAF (`/aerodromos/status`). |
 | `ILHAS_SOUNDING_CACHE_MINUTES` | `360` | TTL do cache da sondagem TEMP do Galeão (00Z/12Z; 6 h por padrão). |
 | `ILHAS_REFRESH_MINUTES` | `20` | Intervalo do refresh automático no servidor. `0` desativa. Valores positivos têm piso efetivo de 60 s. |
@@ -89,6 +90,14 @@ uv run ilhas dem [--offline]
     Baixa os tiles SRTM/Skadi (se preciso) e regenera data/reference/rio_dem_250m.npz + meta.
     --offline usa apenas tiles já existentes em data/raw/dem/skadi.
 
+uv run ilhas cobertura [--offline] [--ndvi-scenes N]
+    Gera data/reference/rio_cobertura_250m.npz + meta (Uso do Solo 2019, WorldCover 2021,
+    NDVI Sentinel-2 L2A). --ndvi-scenes ajusta o máximo de cenas (padrão 12).
+
+uv run ilhas lst [--offline] [--start AAAA-MM-DD] [--end AAAA-MM-DD]
+    Busca uma cena Landsat 8/9 de verão, agrega LST a 250 m e compara com o snapshot do ar
+    mais próximo e com a cobertura. Gera data/reference/rio_lst_* e o cartão no diálogo.
+
 uv run ilhas build [opções]
     --offline                     não acessa a internet; usa caches locais
     --demo-sensors / --no-demo-sensors
@@ -100,6 +109,8 @@ uv run ilhas build [opções]
     --no-lapse                    equivale a Γ = 0
     --lapse-mode fixed|regression|sounding
                                   sounding = experimental (Γ da sondagem do Galeão por até 12 h)
+    --covariate off|urban|ndvi|both
+                                  covariável experimental (cobertura/NDVI; padrão off)
 
 uv run ilhas serve [--host 0.0.0.0] [--port 8765] [--reload]
     Sobe a API, serve web/dist e agenda o refresh automático (se ILHAS_REFRESH_MINUTES > 0).
@@ -134,8 +145,46 @@ uv run ilhas build --offline
 ```
 
 Requer caches em `data/raw` para as fontes desejadas (`alerta/`, `metar/`, `inmet/`,
-`open_meteo/`). O DEM já está em `data/reference`. Se não houver nenhuma observação real em
+`open_meteo/`). O DEM, a cobertura/NDVI e a LST de referência já estão em `data/reference`;
+o build offline não baixa camadas de cobertura. Se não houver nenhuma observação real em
 cache, o build falha sem substituir o mapa anterior.
+
+### Regenerar cobertura da terra e NDVI
+
+```bash
+uv run ilhas cobertura              # online: Uso do Solo 2019 + WorldCover + Sentinel-2 (12 cenas)
+uv run ilhas cobertura --offline    # recompõe a partir dos brutos em data/raw/cobertura
+uv run ilhas build                  # inclui diagnóstico por bairro, camadas temáticas e covariável
+```
+
+O comando registra a sonda do MapBiomas (HTTP 403 em 27/12/2026) e usa o Uso do Solo 2019 do
+data.rio/IPP como fonte principal, com o WorldCover 2021 como conferência/fallback. Para
+corrigir o NDVI com outro número de cenas, use `--ndvi-scenes`. Sem
+`data/reference/rio_cobertura_250m.npz`, o build continua funcionando, mas o card de
+diagnóstico, o seletor de camada temática e o modo `--covariate` ficam desativados (com aviso).
+
+### Validação com LST do Landsat
+
+```bash
+uv run ilhas build            # precisa de bairros.json do snapshot
+uv run ilhas lst              # baixa a cena, gera referência e validação
+uv run ilhas build            # publica o cartão context.lst_validation no manifesto
+```
+
+`--offline` reutiliza `data/raw/lst`; `--start`/`--end` restringem a janela de busca. A cena e
+o snapshot do ar podem ser de datas diferentes: a comparação é de anomalia espacial. Detalhes e
+limitações em [VALIDACAO_LST.md](VALIDACAO_LST.md).
+
+### Testar a covariável experimental
+
+```bash
+uv run ilhas build --covariate ndvi      # ou urban / both; padrão off
+uv run ilhas build --covariate off       # volta ao modelo oficial (altitude + IDW)
+```
+
+Cada snapshot em `manifest.snapshots[].covariate` registra se a covariável foi aplicada,
+coeficientes, R², LOO e o motivo do fallback. Em 27/12/2026 o modo ficou ativo em poucos
+horários e piorou o LOO com NDVI; mantenha `off` em produção até haver mais estações reais.
 
 ### Regenerar o DEM
 

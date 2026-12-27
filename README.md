@@ -3,8 +3,9 @@
 Mapa interativo da **temperatura do ar** no município do Rio de Janeiro. O projeto integra
 Alerta Rio, METAR/SPECI de aeródromos (REDEMET com fallback NOAA), INMET (opcional) e sensores
 próprios; **corrige a temperatura pela altitude com SRTM antes de interpolar por IDW**; gera
-faixas térmicas absolutas e um modo de **anomalia em relação à média da cidade**; e exibe o
-resultado em um mapa escuro com **MapLibre GL JS**.
+faixas térmicas absolutas e um modo de **anomalia em relação à média da cidade**; cruza o
+resultado com **cobertura da terra, NDVI e uso do solo** em um diagnóstico por bairro e em
+camadas temáticas; e exibe tudo em um mapa escuro com **MapLibre GL JS**.
 
 Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` ([CHANGELOG](CHANGELOG.md))
 
@@ -14,6 +15,10 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
 | --- | --- |
 | ![Mapa — anomalia térmica](docs/screenshots/anomalia.png) | ![Mapa no celular](docs/screenshots/mobile.png) |
 
+| Diagnóstico por bairro | Camada de cobertura urbana |
+| --- | --- |
+| ![Diálogo de diagnóstico por bairro](docs/screenshots/diagnostico.png) | ![Mapa com camada temática de cobertura urbana](docs/screenshots/camada-urbana.png) |
+
 ## Documentação
 
 | Documento | Conteúdo |
@@ -22,7 +27,8 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
 | [docs/METODOLOGIA.md](docs/METODOLOGIA.md) | Rede observacional, sincronização, QC, DEM + lapse, IDW, anomalia, validação LOO e limitações. |
 | [docs/OPERACAO.md](docs/OPERACAO.md) | Instalação, variáveis de ambiente, comandos, rotinas, systemd, proxy reverso e troubleshooting. |
 | [docs/API.md](docs/API.md) | Endpoints, exemplos com `curl`, contrato do manifesto/GeoJSON, erros e versionamento. |
-| [docs/FONTES.md](docs/FONTES.md) | Pesquisa de fontes, endpoints testados, formatos, licenças e achados (inclui correção sobre o endpoint do INMET). |
+| [docs/FONTES.md](docs/FONTES.md) | Pesquisa de fontes, endpoints testados, formatos, licenças e achados (REDEMET, cobertura da terra, NDVI, MapBiomas bloqueado e LST). |
+| [docs/VALIDACAO_LST.md](docs/VALIDACAO_LST.md) | Validação espacial opcional com temperatura de superfície do Landsat 8/9: método, resultados e limitações. |
 | [CHANGELOG.md](CHANGELOG.md) | Histórico de versões no formato Keep a Changelog. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Fluxo de contribuição, padrões de código e commits, cuidados com dados e segredos. |
 
@@ -45,6 +51,23 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
   superfície–850 hPa, R², detecção de inversão e gráfico no diálogo. O modo
   `--lapse-mode sounding` (experimental) usa esse Γ por até 12 h após o lançamento, com fallback
   para o Γ fixo.
+- **Cobertura da terra e NDVI:** Uso do Solo 2019 do data.rio/IPP (1:10.000), ESA WorldCover
+  2021 (10 m, conferência/fallback) e NDVI do Sentinel-2 L2A (12 cenas em 12 meses, 20 m),
+  agregados na mesma grade de 250 m. O MapBiomas C10 foi testado, mas o bucket público
+  respondeu HTTP 403 e não é usado.
+- **Diagnóstico por bairro:** 167 bairros cruzados com anomalia térmica, cobertura urbana,
+  arborização, NDVI e altitude; correlações de Pearson/Spearman e parciais controlando
+  altitude, estratos de cobertura, ranking ordenável e resfriamento relativo tarde→noite.
+  Tudo é descritivo e **não altera o IDW**.
+- **Camadas temáticas no mapa:** seletor para anomalia por bairro, cobertura urbana,
+  arborização e NDVI, com legenda própria e popup do bairro.
+- **Covariável experimental (`--covariate`):** Regression Kriging simplificado (cobertura
+  urbana e/ou NDVI + IDW dos resíduos), com ridge, sinais físicos, apenas estações reais e
+  fallback automático. Desligado por padrão; nos testes o LOO não melhorou de forma consistente.
+- **Validação com LST do Landsat 8/9:** cena de verão sem nuvens (30 m) agregada a 250 m para
+  confrontar o padrão espacial do ar e da cobertura; a LST se mostrou fortemente coerente com o
+  NDVI (Spearman −0,85), mas fraca em relação à anomalia do ar na captura — é corroboração,
+  não validação absoluta.
 - **Demonstração transparente:** sensores sintéticos completam a malha até **12 pontos no
   município**, nunca substituem dados reais e são omitidos automaticamente a partir de 12
   observações reais no município.
@@ -65,10 +88,10 @@ cd ilhas_calor
 uv sync
 cp .env.example .env && chmod 600 .env    # opcional: REDEMET_API_KEY, INMET_TOKEN etc.
 
-# O DEM de 250 m já é versionado em data/reference/.
-# Para regenerá-lo a partir dos tiles SRTM/Skadi: uv run ilhas dem
+# O DEM, a cobertura/NDVI e a LST de referência já são versionados em data/reference/.
+# Para regenerá-los: uv run ilhas dem / uv run ilhas cobertura / uv run ilhas lst
 
-uv run ilhas build                        # coleta + lapse + IDW + anomalia + manifesto
+uv run ilhas build                        # coleta + lapse + IDW + anomalia + diagnóstico + manifesto
 cd web && npm ci && npm run build && cd ..
 uv run ilhas serve                        # http://127.0.0.1:8765
 ```
@@ -82,20 +105,33 @@ Mais detalhes de instalação, serviço systemd, proxy reverso e firewall em
 
 ## Estado da última coleta neste ambiente
 
-Exemplo real de **27/12/2026** (os números mudam a cada atualização):
+Exemplo real de **27/12/2026** (os números mudam a cada atualização; este é um build offline
+com `lapse_mode=sounding` e `covariate=off`):
 
-- **19 snapshots**, de 27/12 00:00 a 18:00; o último vem selecionado ao abrir.
-- **12 pontos no IDW** no snapshot 18:00: 5 Alerta Rio + 5 METAR (REDEMET) + 2 sensores de
-  demonstração (10 reais no município; meta de 12 completada pela demonstração).
-- Média da cidade: **30,44 °C**; superfície estimada entre 23,7 °C e 33,3 °C (topos dos maciços
-  mais frios).
-- LOO nas 10 estações reais do município: MAE **0,94 °C** com lapse contra **1,23 °C** no IDW
-  puro; Γ empírico diagnóstico de 10,27 °C/km (não usado no modo padrão `fixed`).
+- **20 snapshots**, de 27/12 01:00 a 19:00; o último vem selecionado ao abrir.
+- **Horário cheio das 18:00:** 12 pontos no IDW no município — 5 Alerta Rio + 5 METAR (REDEMET)
+  + 2 sensores de demonstração (10 reais + 2 demo); média da cidade **30,48 °C**; superfície
+  entre **24,3 °C e 33,3 °C**; LOO MAE **0,98 °C** (n=10) contra **1,23 °C** no IDW puro;
+  Γ empírico diagnóstico de 10,27 °C/km.
+- **Último snapshot (19:00):** 7 reais + 5 demo; média 29,91 °C; superfície 23,9–32,5 °C; LOO
+  0,96 °C contra 1,20 °C (n=7); cobertura máxima de 19,7 km — o carrossel mostra a variação da
+  malha real ao longo do dia.
 - **Sondagem TEMP do Galeão (12Z, 09:00 local):** Γ = **5,58 °C/km** (R² = 0,968), sem inversão
-  nos primeiros 600 m; fica disponível como diagnóstico e no modo experimental `sounding`.
+  nos primeiros 600 m; aplicado a partir de 09:00 no modo `sounding` (testado no servidor).
 - **TAF vigente (REDEMET):** pico previsto de **40 °C no SBJR (Jacarepaguá) às 15:00**; SBGL 36 °C,
   SBRJ 34 °C, SBAF 32 °C, SBSC 30 °C; nenhum aviso de aeródromo na captura.
-- Cobertura máxima de 17,2 km até uma estação; há aviso de baixa confiança nas bordas Oeste/Sul.
+- **Cobertura da terra (médias no município):** 51,3% urbano, 29,2% arbóreo, NDVI 0,540;
+  Uso do Solo 2019 (data.rio/IPP) como fonte principal, WorldCover 2021 como conferência
+  (r = 0,90 urbano, r = 0,86 arbóreo), NDVI de 12 cenas Sentinel-2 L2A (2025-12-27 a
+  2026-12-27). MapBiomas C10: HTTP 403, não usado.
+- **Diagnóstico por bairro:** 167 bairros; às 19:00, r de Pearson com a anomalia = **−0,40**
+  (urbano), **+0,27** (arbóreo), **−0,53** (NDVI), −0,56 (altitude); os valores são recalculados
+  a cada horário e a correlação com o urbano muda de sinal ao longo do dia (ver METODOLOGIA).
+- **LST (Landsat 9, cena de 16/02/2025, 98,6% válida):** Spearman LST × NDVI **−0,85**;
+  LST × anomalia do ar no snapshot de 10:00 **−0,01**; os 10 bairros mais quentes no ar têm
+  LST +4,20 °C contra +2,42 °C dos 10 mais frios (ver [docs/VALIDACAO_LST.md](docs/VALIDACAO_LST.md)).
+- **Covariável:** `off` (padrão). Em build de teste com `--covariate ndvi` ela ficou ativa em
+  4/20 snapshots e piorou o LOO em todos; `urban` foi rejeitada pelo sinal físico.
 - Com `INMET_TOKEN`: 14 estações reais no município + 2 de borda, sem sensores de demonstração.
 
 ## Fontes dos dados
@@ -111,6 +147,11 @@ Pesquisa completa, endpoints testados, formatos e licenças em [docs/FONTES.md](
 | **Open-Meteo** | API pública sem chave (`/v1/forecast`), CC BY 4.0 para uso não comercial. | Referência horária do modelo para o Centro; **não entra no IDW**. |
 | **SRTM / Skadi Terrain Tiles** | Tiles HGT de 1 arco-segundo na AWS Open Data (4 tiles para o Rio). | DEM reamostrado para 250 m; usado no lapse rate. |
 | **data.rio / ArcGIS** | API de catálogo e serviços `Limites_administrativos` (camadas 0 e 4). | Limite municipal e 167 bairros (CC BY 4.0). |
+| **data.rio / IPP — Uso do Solo 2019** | ArcGIS REST `Cartografia/Uso_do_Solo/MapServer/10` (1:10.000, 14.797 polígonos). | Frações urbana, arbórea, herbácea, água, solo exposto e outros por célula de 250 m; base do diagnóstico e da covariável. |
+| **ESA WorldCover 2021 v200** | COG público de 10 m (tile S24W045, CC BY 4.0). | Conferência independente do uso do solo (r = 0,90 urbano; 0,86 arbóreo) e fallback. |
+| **Sentinel-2 L2A (NDVI)** | Earth Search STAC (AWS Open Data), B04/B08/SCL em 20 m, sem chave. | NDVI mediano de 12 cenas em 12 meses; diferencia arborização e vigor da vegetação. |
+| **MapBiomas Brasil C10** | Bucket público do Google Cloud; tentativa de leitura em 27/12/2026. | **HTTP 403 para acesso anônimo; não usado.** A sonda fica registrada nos metadados. |
+| **Landsat 8/9 C2 L2 — LST** | Planetary Computer STAC + token SAS; banda ST_B10 (30 m). | Validação espacial opcional (`ilhas lst`), fora do IDW. |
 | **Sensores próprios** | CSV em `data/sensors.csv`. | Caminho recomendado para 12–15 pontos físicos. |
 
 > **INMET:** `https://inmet.gov.br/{data_ini}/{data_fim}/{codigo}` não é uma API (redireciona ao
@@ -135,6 +176,16 @@ Pesquisa completa, endpoints testados, formatos e licenças em [docs/FONTES.md](
 5. **Validação:** leave-one-out apenas nas estações reais do município; estações de borda e
    sensores sintéticos ajudam na previsão, mas não entram nas métricas. O manifesto guarda
    também a cobertura máxima/média e a defasagem máxima.
+6. **Diagnóstico por bairro (descritivo):** médias de células de 250 m por bairro para anomalia,
+   temperatura, altitude, cobertura urbana/arbórea e NDVI; correlações de Pearson/Spearman e
+   parciais controlando altitude, estratos de cobertura e resfriamento relativo tarde→noite
+   (quando há snapshots das duas janelas no mesmo dia). Não altera o IDW.
+7. **Covariável experimental (opcional, padrão `off`):** `T(x) = α − Γ·z(x) + Σβ·f(x) +
+   IDW(resíduos)`, com f = cobertura urbana e/ou NDVI suavizados em buffer de 500 m, ajuste
+   ridge só em estações reais, sinais físicos, limite de ±4 °C e fallback registrado.
+8. **Validação com LST (opcional):** Landsat 8/9 ST_B10 de uma cena de verão agregada a 250 m,
+   comparada em anomalia espacial com o snapshot de ar mais próximo e com a cobertura; não
+   entra no mapa.
 
 Formulas, regras completas e limitações em [docs/METODOLOGIA.md](docs/METODOLOGIA.md).
 
@@ -148,8 +199,10 @@ Copie `.env.example` para `.env` e preencha apenas o que tiver:
   TAF e sondagem ficam ausentes.
 - **`INMET_TOKEN`** — token do INMET para as 6 estações (4 no município + 2 de borda).
 - Outras variáveis (`ILHAS_DEMO_SENSORS`, `ILHAS_LAPSE_RATE_C_PER_KM`, `ILHAS_LAPSE_MODE`,
-  `ILHAS_CACHE_TTL_MINUTES`, `ILHAS_SOUNDING_CACHE_MINUTES`, `ILHAS_REFRESH_MINUTES`,
-  `ILHAS_METAR_HOURS`, etc.) estão em [docs/OPERACAO.md](docs/OPERACAO.md) e no `.env.example`.
+  `ILHAS_COVARIATE_MODE`, `ILHAS_CACHE_TTL_MINUTES`, `ILHAS_SOUNDING_CACHE_MINUTES`,
+  `ILHAS_REFRESH_MINUTES`, `ILHAS_METAR_HOURS`, etc.) estão em
+  [docs/OPERACAO.md](docs/OPERACAO.md) e no `.env.example`. Cobertura, NDVI e LST não exigem
+  credenciais.
 
 ## Sensores próprios
 
@@ -171,12 +224,15 @@ Exemplo ilustrativo em [`data/sensors.example.csv`](data/sensors.example.csv).
 | Comando | Efeito |
 | --- | --- |
 | `uv run ilhas dem [--offline]` | Baixa os tiles SRTM/Skadi e regenera o DEM de referência de 250 m. |
-| `uv run ilhas build` | Coleta online, aplica lapse + IDW, gera faixas absolutas/anomalia e manifesto. |
+| `uv run ilhas cobertura [--offline] [--ndvi-scenes N]` | Gera a referência de cobertura da terra e NDVI (Uso do Solo 2019 + WorldCover + Sentinel-2). |
+| `uv run ilhas lst [--offline] [--start AAAA-MM-DD] [--end AAAA-MM-DD]` | Gera a validação espacial com LST do Landsat 8/9 e o JSON para o manifesto. |
+| `uv run ilhas build` | Coleta online, aplica lapse + IDW, gera faixas absolutas/anomalia, diagnóstico por bairro e manifesto. |
 | `uv run ilhas build --offline` | Usa apenas caches locais em `data/raw`. |
 | `uv run ilhas build --no-demo-sensors` | Somente observações reais. |
 | `uv run ilhas build --no-cache` | Ignora o TTL de 15 min e força coleta de METAR. |
 | `uv run ilhas build --no-lapse` / `--lapse-rate 7` / `--lapse-mode regression` | Controla a correção altimétrica. |
 | `uv run ilhas build --lapse-mode sounding` | Modo experimental: usa o Γ da sondagem TEMP do Galeão por até 12 h, com fallback fixo. |
+| `uv run ilhas build --covariate off\|urban\|ndvi\|both` | Covariável experimental de cobertura/NDVI na interpolação (padrão `off`; fallback automático). |
 | `uv run ilhas build --grid 300 --power 2` | Ajusta grade (m) e expoente do IDW. |
 | `uv run ilhas serve [--host 0.0.0.0] [--port 8765]` | API + frontend + refresh automático (20 min). |
 
@@ -186,22 +242,22 @@ Lista completa de opções e rotinas em [docs/OPERACAO.md](docs/OPERACAO.md).
 
 Rotas: `/api/health`, `/api/manifest`, `/api/snapshots/{id}/surface.geojson`,
 `/api/snapshots/{id}/surface-anomaly.geojson`, `/api/snapshots/{id}/stations.geojson`,
-`/api/bairros.geojson`, `/api/municipio.geojson`, `/docs` e `/openapi.json`. Contrato completo
-em [docs/API.md](docs/API.md).
+`/api/snapshots/{id}/bairros.json`, `/api/bairros.geojson`, `/api/municipio.geojson`, `/docs`
+e `/openapi.json`. Contrato completo em [docs/API.md](docs/API.md).
 
 ```text
-src/ilhas_calor/       pipeline, DEM, API, CLI e conectores (Alerta, REDEMET/NOAA, TAF, TEMP, INMET, sensores, Open-Meteo)
-web/src/               frontend Vite + TypeScript + MapLibre (main, map, api, format, types)
-data/reference/        limites, bairros, DEM 250 m, cadastro de estações/aeródromos e sondagem (versionados)
+src/ilhas_calor/       pipeline, DEM, cobertura/NDVI, diagnóstico, covariável, LST, API, CLI e conectores
+web/src/               frontend Vite + TypeScript + MapLibre (main, map, api, overlays, format, types)
+data/reference/        limites, bairros, DEM, cobertura/NDVI 250 m, LST/validação, cadastros e sondagem (versionados)
 data/raw, processed/   caches e artefatos gerados (não versionados)
-docs/                  arquitetura, metodologia, operação, API, fontes e capturas
-tests/                 46 testes pytest
+docs/                  arquitetura, metodologia, operação, API, fontes, validação LST e capturas
+tests/                 64 testes pytest
 ```
 
 ## Qualidade e testes
 
 ```bash
-uv run pytest -q                       # 46 testes
+uv run pytest -q                       # 64 testes
 uv run ruff check src tests
 cd web && npm run typecheck && npm run build
 ```
@@ -211,15 +267,31 @@ METAR/SPECI enriquecido (REDEMET, NOAA, fallback, TTL, segurança da chave); TAF
 categoria; decodificação TEMP real e sintética (inversão, níveis significativos); cache/TTL da
 sondagem; modo `sounding` com janela de 12 h e fallback; INMET (catálogo, token, cache);
 sensores próprios e demonstração; pipeline completo (lapse, anomalia, borda, troca atômica,
-recuperação de falha); API (503/404, artefatos, health). A interface foi verificada em
-navegador headless em desktop e mobile (modos absoluto/anomalia, popups com TAF, linha do
-tempo, diálogo com TAF/sondagem, rolagem do painel).
+recuperação de falha); cobertura/NDVI (referência, agregação, mediana de cenas, resample);
+diagnóstico por bairro (estratos, correlações parciais, resfriamento relativo, JSON do
+snapshot); covariável (modo inválido, suavização em disco, ridge, sinais, limite de efeito,
+LOO reajustado, fallback por falta de estações e ativação com 10 sensores reais); LST
+(correção de CRS, correlação parcial, validação sintética, cache offline); API (503/404,
+artefatos incluindo `bairros.json`, health). A interface foi verificada em navegador headless
+em desktop e mobile (modos absoluto/anomalia, popups com TAF, linha do tempo, diálogo com
+TAF/sondagem/LST, card e diálogo de diagnóstico, camadas temáticas e popup de bairro).
 
 ## Limitações
 
 - É temperatura do ar estimada, não temperatura de superfície por satélite.
-- O lapse de 6,5 °C/km é uma aproximação: não modela inversões, brisa, sombra ou uso do solo e
-  pode superestimar o resfriamento em topos acima de ~900 m.
+- O lapse de 6,5 °C/km é uma aproximação: não modela inversões, brisa ou sombra e pode
+  superestimar o resfriamento em topos acima de ~900 m. O uso do solo/NDVI entra no
+  diagnóstico e, opcionalmente, no modo experimental de covariável (padrão desligado).
+- Cobertura e diagnóstico: o Uso do Solo é de **2019** (1:10.000) e o WorldCover de 2021; o NDVI
+  é mediano de 12 meses (2025–2026). As correlações entre bairros são descritivas, sem p-valor;
+  a autocorrelação espacial e a altitude confundem a leitura. O sinal da fração urbana varia ao
+  longo do dia; o NDVI foi a variável mais consistente.
+- Covariável experimental: com 10–13 estações reais, o ajuste é instável e o LOO piorou nos
+  testes com NDVI; o modo faz fallback com frequência e não deve ser lido como causalidade.
+- A validação com LST usa uma cena de verão de **outra data** e mede temperatura de superfície;
+  a correlação geral com a anomalia do ar foi nula na captura. É corroboração espacial, não
+  validação absoluta.
+- MapBiomas C10: bucket público respondeu HTTP 403 em 27/12/2026; a fonte não foi usada.
 - METAR tem resolução de 1 °C e sítio aeroportuário; umidade calculada de T/Td é estimada; o LOO
   com 10–14 pontos é indicativo.
 - TAF é previsão de aeródromo (graus inteiros), não medição; TAF e sondagem só existem quando a
@@ -233,8 +305,10 @@ Detalhes em [docs/METODOLOGIA.md](docs/METODOLOGIA.md#8-limitações-e-uso-respo
 
 ## Atribuições
 
-Dados: **Alerta Rio / Geo-Rio** e **Prefeitura do Rio de Janeiro (data.rio)** (CC BY 4.0);
-**REDEMET/DECEA** (API oficial, uso mediante cadastro); **NOAA/NWS Aviation Weather Center**
-(dados públicos); **INMET** (dados públicos); **Open-Meteo** (CC BY 4.0, uso não comercial
-gratuito); **SRTM / Skadi Terrain Tiles (Mapzen) via AWS Open Data**. Mapa base
+Dados: **Alerta Rio / Geo-Rio**, **Prefeitura do Rio de Janeiro (data.rio)** e **IPP — Uso do
+Solo 2019** (dados públicos, CC BY 4.0); **REDEMET/DECEA** (API oficial, uso mediante
+cadastro); **NOAA/NWS Aviation Weather Center** (dados públicos); **INMET** (dados públicos);
+**Open-Meteo** (CC BY 4.0, uso não comercial gratuito); **SRTM / Skadi Terrain Tiles (Mapzen)
+via AWS Open Data**; **ESA WorldCover 2021** (CC BY 4.0); **Copernicus Sentinel-2 L2A** via
+Earth Search/AWS; **USGS Landsat Collection 2** via Microsoft Planetary Computer. Mapa base
 **OpenStreetMap** (ODbL) + **CARTO**; renderização **MapLibre GL JS** (BSD-3-Clause).
