@@ -198,12 +198,20 @@
               </label>
             </section>
 
-            <div class="model-ref" id="model-ref" hidden>
-              <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13.5c2.2-4.5 5-6.8 8.4-6.8 2.3 0 4.1.8 5.6 2.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><circle cx="14.5" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M3 16.5h14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity=".5" /></svg>
-              <div>
-                <span class="kicker">Modelo de referência</span>
-                <p><span id="model-ref-name">Open-Meteo · Centro</span> <strong id="model-ref-value">—</strong></p>
-                <small>Não entra no IDW; serve apenas como comparação.</small>
+            <div class="context-card" id="context-card" hidden>
+              <div class="context-row" id="model-ref" hidden title="Referência do modelo Open-Meteo para o Centro. Não entra no IDW.">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13.5c2.2-4.5 5-6.8 8.4-6.8 2.3 0 4.1.8 5.6 2.4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" /><circle cx="14.5" cy="6" r="2.2" fill="none" stroke="currentColor" stroke-width="1.5" /><path d="M3 16.5h14" stroke="currentColor" stroke-width="1.3" stroke-linecap="round" opacity=".5" /></svg>
+                <div>
+                  <span class="kicker">Open-Meteo · modelo</span>
+                  <p><span id="model-ref-name">Centro · 17:00</span> <strong id="model-ref-value">—</strong></p>
+                </div>
+              </div>
+              <div class="context-row" id="taf-ref" hidden title="Máxima prevista entre os aeródromos do Rio segundo o TAF vigente (REDEMET). É previsão, não medição.">
+                <svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 13.8l4.2-5.6 3.7 2.6 4.9-6 1.4 1.1-4.4 6.4 3.2 2.3-1.1 1.5-5.3-2.3-3.1 4.2-1.6-.6 2.2-4.6L3 13.8z" fill="none" stroke="currentColor" stroke-width="1.35" stroke-linejoin="round" /></svg>
+                <div>
+                  <span class="kicker">Pico previsto · TAF</span>
+                  <p><span id="taf-ref-detail">—</span> <strong id="taf-ref-value">—</strong></p>
+                </div>
               </div>
             </div>
 
@@ -247,6 +255,7 @@
             <p id="about-lapse-detail">—</p>
             <p id="about-anomaly-detail">—</p>
             <p id="about-method-detail">—</p>
+            <div id="about-sounding" class="sounding-card" hidden></div>
           </section>
           <section>
             <h3>O que o mapa mostra — e o que não mostra</h3>
@@ -257,11 +266,14 @@
               <li>Onde a distância até a estação mais próxima é grande, a estimativa é menos confiável; a cobertura máxima aparece no painel.</li>
               <li>O erro LOO é calculado apenas nas estações reais do município; estações de borda e sensores de demonstração ajudam na previsão, mas não entram nas métricas.</li>
               <li>Aeródromos (METAR/SPECI) têm temperatura inteira (±1 °C) e sítio costeiro/aeroportuário; o LOO é indicativo, sobretudo com poucos pontos.</li>
+              <li>A máxima/mínima prevista exibida para aeródromos vem do <strong>TAF</strong> (REDEMET): é previsão, não medição. Umidade de METAR calculada por T/Td é estimada.</li>
+              <li>A <strong>sondagem TEMP do Galeão</strong> (00Z/12Z) é usada como diagnóstico do gradiente e de inversões; o modo de lapse <code>sounding</code> é experimental e só vale por 12 h após o lançamento.</li>
             </ul>
           </section>
           <section>
             <h3>Fontes dos dados</h3>
             <ul id="sources-list" class="sources-list"></ul>
+            <div id="about-taf" class="about-taf" hidden></div>
           </section>
           <section>
             <h3>Como usar sensores próprios</h3>

@@ -50,6 +50,14 @@ const HOUR_MINUTE = new Intl.DateTimeFormat("pt-BR", {
   timeZone: "America/Sao_Paulo",
 });
 
+const DAY_HOUR = new Intl.DateTimeFormat("pt-BR", {
+  day: "2-digit",
+  month: "2-digit",
+  hour: "2-digit",
+  minute: "2-digit",
+  timeZone: "America/Sao_Paulo",
+});
+
 export function formatDateLong(iso: string): string {
   return capitalize(DATE_LONG.format(new Date(iso)));
 }
@@ -64,6 +72,10 @@ export function formatDateTime(iso: string): string {
 
 export function formatHour(iso: string): string {
   return HOUR_MINUTE.format(new Date(iso));
+}
+
+export function formatDayHour(iso: string): string {
+  return DAY_HOUR.format(new Date(iso));
 }
 
 export function fmtSigned(value: number): string {

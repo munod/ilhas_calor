@@ -42,6 +42,7 @@ export interface Snapshot {
   anomaly_max_c: number;
   validation: Validation;
   lapse_rate_c_per_km: number;
+  lapse_source?: string;
   empirical_lapse_c_per_km: number | null;
   elevation_adjusted: boolean;
   max_lag_minutes: number;
@@ -112,6 +113,63 @@ export interface AnomalyInfo {
   description: string;
 }
 
+export interface TafForecast {
+  valid_from: string;
+  valid_to: string;
+  max_c: number | null;
+  max_at: string | null;
+  min_c: number | null;
+  min_at: string | null;
+}
+
+export interface AerodromeBulletin {
+  icao: string;
+  name: string;
+  latitude: number | null;
+  longitude: number | null;
+  category: string | null;
+  weather: string | null;
+  taf: TafForecast | null;
+  warnings: string[];
+}
+
+export interface AerodromeBulletins {
+  provider: string | null;
+  aerodromes: Record<string, AerodromeBulletin>;
+}
+
+export interface SoundingLevel {
+  pressure_hpa: number;
+  height_m: number;
+  height_agl_m: number;
+  temperature_c: number;
+  dewpoint_c: number | null;
+  kind: string;
+}
+
+export interface SoundingInfo {
+  station: string;
+  icao: string;
+  station_name: string;
+  latitude: number | null;
+  longitude: number | null;
+  provider: string;
+  source_url?: string;
+  valid_at: string;
+  station_elevation_m: number;
+  surface_pressure_hpa: number;
+  surface_temperature_c: number;
+  lapse_c_per_km: number | null;
+  lapse_layer: string;
+  lapse_r2: number | null;
+  inversion: boolean;
+  inversion_depth_m: number | null;
+  inversion_strength_c: number | null;
+  profile_top_pressure_hpa: number;
+  profile_top_height_m: number;
+  levels: SoundingLevel[];
+}
+
 export interface Manifest {
   schema_version: number;
   generated_at: string;
@@ -138,7 +196,12 @@ export interface Manifest {
   bands: Band[];
   snapshots: Snapshot[];
   latest_snapshot_id: string;
-  context: { open_meteo?: OpenMeteoContext; metar_provider?: string | null };
+  context: {
+    open_meteo?: OpenMeteoContext;
+    metar_provider?: string | null;
+    aerodrome_bulletins?: AerodromeBulletins;
+    sounding?: SoundingInfo | null;
+  };
   sources: SourceInfo[];
   build: {
     mode: string;
@@ -175,6 +238,13 @@ export interface StationProperties {
   temperature_c: number;
   anomaly_c: number | null;
   humidity_pct: number | null;
+  humidity_estimated?: boolean;
+  dewpoint_c?: number | null;
+  pressure_hpa?: number | null;
+  wind_dir_deg?: number | null;
+  wind_speed_kmh?: number | null;
+  visibility_m?: number | null;
+  weather?: string | null;
   elevation_m: number | null;
   observed_at: string;
   observed_at_utc: string;
@@ -182,6 +252,14 @@ export interface StationProperties {
   neighborhood: string | null;
   operator_id: string | null;
   description: string | null;
+  taf_max_c?: number | null;
+  taf_max_at?: string | null;
+  taf_min_c?: number | null;
+  taf_min_at?: string | null;
+  taf_valid_to?: string | null;
+  aerodrome_category?: string | null;
+  aerodrome_weather?: string | null;
+  aerodrome_warnings?: string[];
   temp_label?: string;
   active_band?: number;
 }

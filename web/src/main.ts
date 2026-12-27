@@ -16,11 +16,20 @@ import {
   fmtInt,
   formatDateLong,
   formatDateTime,
+  formatDayHour,
   formatHour,
   freshnessFor,
 } from "./format";
 import { createMapController, type MapController } from "./map";
-import type { Band, Manifest, MapMode, Snapshot, SourceStatus } from "./types";
+import type {
+  AerodromeBulletin,
+  Band,
+  Manifest,
+  MapMode,
+  Snapshot,
+  SoundingInfo,
+  SourceStatus,
+} from "./types";
 
 interface SnapshotData {
   surface: SurfaceCollection;
@@ -97,9 +106,13 @@ const dom = {
   legend: el<HTMLDivElement>("legend"),
   toggleStations: el<HTMLInputElement>("toggle-stations"),
   toggleBairros: el<HTMLInputElement>("toggle-bairros"),
+  contextCard: el<HTMLDivElement>("context-card"),
   modelRef: el<HTMLDivElement>("model-ref"),
   modelRefName: el<HTMLSpanElement>("model-ref-name"),
   modelRefValue: el<HTMLElement>("model-ref-value"),
+  tafRef: el<HTMLDivElement>("taf-ref"),
+  tafRefDetail: el<HTMLSpanElement>("taf-ref-detail"),
+  tafRefValue: el<HTMLElement>("taf-ref-value"),
   methodLine: el<HTMLParagraphElement>("method-line"),
   dialog: el<HTMLDialogElement>("about-dialog"),
   closeAbout: el<HTMLButtonElement>("close-about"),
@@ -110,6 +123,8 @@ const dom = {
   aboutLapseDetail: el<HTMLParagraphElement>("about-lapse-detail"),
   aboutAnomalyDetail: el<HTMLParagraphElement>("about-anomaly-detail"),
   aboutMethodDetail: el<HTMLParagraphElement>("about-method-detail"),
+  aboutSounding: el<HTMLDivElement>("about-sounding"),
+  aboutTaf: el<HTMLDivElement>("about-taf"),
   warningsSection: el<HTMLElement>("warnings-section"),
   buildWarnings: el<HTMLUListElement>("build-warnings"),
   generatedAt: el<HTMLSpanElement>("generated-at"),
@@ -213,16 +228,175 @@ function sourceStatusLabel(status: SourceStatus | undefined): string {
   return pieces.join(" · ");
 }
 
+interface PeakTaf {
+  icao: string;
+  bulletin: AerodromeBulletin;
+  maxC: number;
+  maxAt: string | null;
+}
+
+function peakTafForecast(manifest: Manifest): PeakTaf | null {
+  const aerodromes = manifest.context.aerodrome_bulletins?.aerodromes ?? {};
+  let best: PeakTaf | null = null;
+  for (const icao of Object.keys(aerodromes).sort()) {
+    const bulletin = aerodromes[icao];
+    const maxC = bulletin.taf?.max_c;
+    if (typeof maxC !== "number" || !Number.isFinite(maxC)) continue;
+    if (!best || maxC > best.maxC) {
+      best = { icao, bulletin, maxC, maxAt: bulletin.taf?.max_at ?? null };
+    }
+  }
+  return best;
+}
+
+function renderSoundingChart(sounding: SoundingInfo): string {
+  const levels = (sounding.levels ?? [])
+    .filter(
+      (level) =>
+        Number.isFinite(level.height_agl_m) &&
+        Number.isFinite(level.temperature_c) &&
+        level.height_agl_m >= -50 &&
+        level.height_agl_m <= 6000,
+    )
+    .sort((a, b) => a.height_agl_m - b.height_agl_m);
+  if (levels.length < 2) return "";
+
+  const dewLevels = levels.filter(
+    (level) => typeof level.dewpoint_c === "number" && Number.isFinite(level.dewpoint_c),
+  );
+  const allTemps = [
+    ...levels.map((level) => level.temperature_c),
+    ...dewLevels.map((level) => level.dewpoint_c as number),
+  ];
+  const minTemp = Math.floor(Math.min(...allTemps) / 2) * 2 - 1;
+  const maxTemp = Math.ceil(Math.max(...allTemps) / 2) * 2 + 1;
+  const maxHeight = Math.max(1000, Math.ceil(Math.max(...levels.map((level) => level.height_agl_m)) / 500) * 500);
+  const width = 320;
+  const height = 150;
+  const left = 42;
+  const right = 12;
+  const top = 10;
+  const bottom = 24;
+  const plotWidth = width - left - right;
+  const plotHeight = height - top - bottom;
+  const xFor = (temp: number): number => left + ((temp - minTemp) / (maxTemp - minTemp)) * plotWidth;
+  const yFor = (altitude: number): number =>
+    top + (1 - Math.min(maxHeight, Math.max(0, altitude)) / maxHeight) * plotHeight;
+  const tempPoints = levels
+    .map((level) => `${xFor(level.temperature_c).toFixed(1)},${yFor(level.height_agl_m).toFixed(1)}`)
+    .join(" ");
+  const dewPoints = dewLevels
+    .map((level) => `${xFor(level.dewpoint_c as number).toFixed(1)},${yFor(level.height_agl_m).toFixed(1)}`)
+    .join(" ");
+  const dots = levels
+    .map(
+      (level) =>
+        `<circle cx="${xFor(level.temperature_c).toFixed(1)}" cy="${yFor(level.height_agl_m).toFixed(1)}" r="2.1" fill="#ffb020" />`,
+    )
+    .join("");
+  const yTicks = [0, 0.5, 1].map((fraction) => {
+    const altitude = maxHeight * fraction;
+    const y = yFor(altitude).toFixed(1);
+    return `<line x1="${left}" y1="${y}" x2="${width - right}" y2="${y}" stroke="rgba(255,255,255,.08)" stroke-width="1" /><text x="${left - 6}" y="${(Number(y) + 3).toFixed(1)}" text-anchor="end" font-size="8" fill="#7f93aa" font-family="IBM Plex Mono, monospace">${fmtInt(altitude)} m</text>`;
+  });
+  const xTicks = [minTemp, (minTemp + maxTemp) / 2, maxTemp].map((value) => {
+    const x = xFor(value).toFixed(1);
+    return `<text x="${x}" y="${height - 7}" text-anchor="middle" font-size="8" fill="#7f93aa" font-family="IBM Plex Mono, monospace">${fmtInt(Math.round(value))}°C</text>`;
+  });
+  return `<svg viewBox="0 0 ${width} ${height}" role="img" aria-label="Perfil vertical da sondagem: temperatura e ponto de orvalho por altitude">${yTicks.join("")}${xTicks.join("")}<polyline points="${tempPoints}" fill="none" stroke="#ffb020" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round" />${
+    dewPoints
+      ? `<polyline points="${dewPoints}" fill="none" stroke="#6cc7f5" stroke-width="1.6" stroke-dasharray="4 3" stroke-linejoin="round" stroke-linecap="round" />`
+      : ""
+  }${dots}</svg>`;
+}
+
+function renderAboutSounding(manifest: Manifest): void {
+  const sounding = manifest.context.sounding;
+  if (!sounding) {
+    dom.aboutSounding.hidden = true;
+    dom.aboutSounding.innerHTML = "";
+    return;
+  }
+  const gamma =
+    typeof sounding.lapse_c_per_km === "number" ? `${fmt1(sounding.lapse_c_per_km)} °C/km` : "n/d";
+  const r2 = typeof sounding.lapse_r2 === "number" ? ` · R² ${fmt1(sounding.lapse_r2)}` : "";
+  const inversion = sounding.inversion
+    ? `Sim · +${fmt1(sounding.inversion_strength_c ?? 0)} °C até ${fmtInt(Math.round(sounding.inversion_depth_m ?? 0))} m`
+    : "Não detectada (0–600 m)";
+  const mode = manifest.elevation.lapse_mode;
+  const modeNote =
+    mode === "sounding"
+      ? "Modo sounding ativo (experimental): o Γ da sondagem é aplicado aos snapshots entre o lançamento e 12 h depois (se 3–9,5 °C/km); fora dessa janela, usa-se o Γ fixo."
+      : mode === "regression"
+        ? "Modo regression ativo: o Γ usado vem da regressão entre as estações reais; a sondagem é apenas diagnóstica."
+        : `Γ usado no mapa: ${fmt1(manifest.elevation.default_lapse_rate_c_per_km)} °C/km (modo fixed). A sondagem é diagnóstica.`;
+  const chart = renderSoundingChart(sounding);
+  dom.aboutSounding.hidden = false;
+  dom.aboutSounding.innerHTML = `
+    <div class="sounding-head">
+      <div>
+        <span class="kicker">Sondagem TEMP · diagnóstico</span>
+        <div class="sounding-title">${escapeHtml(sounding.station_name)} (${escapeHtml(sounding.station)}) · ${formatDayHour(sounding.valid_at)}</div>
+      </div>
+      <span class="sounding-sub">${escapeHtml(sounding.provider)}<br>${fmt1(sounding.surface_temperature_c)} °C · ${fmtInt(Math.round(sounding.surface_pressure_hpa))} hPa</span>
+    </div>
+    <div class="sounding-stats">
+      <span class="sounding-stat">Γ superfície–850 hPa: <strong>${gamma}</strong>${r2}</span>
+      <span class="sounding-stat${sounding.inversion ? " is-warn" : ""}">Inversão: <strong>${inversion}</strong></span>
+    </div>
+    ${chart ? `<div class="sounding-chart">${chart}</div><div class="sounding-legend"><span><span class="dot" style="background:#ffb020"></span>Temperatura</span><span><span class="dot" style="background:#6cc7f5"></span>Ponto de orvalho</span></div>` : ""}
+    <p class="sounding-note">${escapeHtml(modeNote)} Sondagens 00Z/12Z do Galeão; a inversão é avaliada nos primeiros 600 m acima da estação.</p>`;
+}
+
+function renderAboutTaf(manifest: Manifest): void {
+  const aerodromes = manifest.context.aerodrome_bulletins?.aerodromes ?? {};
+  const codes = Object.keys(aerodromes).sort();
+  if (codes.length === 0) {
+    dom.aboutTaf.hidden = true;
+    dom.aboutTaf.innerHTML = "";
+    return;
+  }
+  const items = codes.map((code) => {
+    const bulletin = aerodromes[code];
+    const taf = bulletin.taf;
+    const parts: string[] = [];
+    if (taf) {
+      if (typeof taf.max_c === "number") {
+        parts.push(
+          `máx. <strong>${fmt1(taf.max_c)} °C</strong>${taf.max_at ? ` (${formatDayHour(taf.max_at)})` : ""}`,
+        );
+      }
+      if (typeof taf.min_c === "number") {
+        parts.push(`mín. ${fmt1(taf.min_c)} °C${taf.min_at ? ` (${formatDayHour(taf.min_at)})` : ""}`);
+      }
+      if (taf.valid_to) parts.push(`vigente até ${formatDayHour(taf.valid_to)}`);
+    }
+    const text = parts.length ? parts.join(" · ") : "TAF indisponível";
+    const warnings = Array.isArray(bulletin.warnings) && bulletin.warnings.length
+      ? ` <span class="taf-warning">Aviso: ${escapeHtml(bulletin.warnings.join(" "))}</span>`
+      : "";
+    return `<li><strong>${escapeHtml(code)}</strong> ${escapeHtml(bulletin.name)} — ${text}${warnings}</li>`;
+  });
+  dom.aboutTaf.hidden = false;
+  dom.aboutTaf.innerHTML = `<h4>TAF vigente por aeródromo (REDEMET) — previsão, não medição</h4><ul>${items.join("")}</ul>`;
+}
+
 function setupAbout(manifest: Manifest): void {
   dom.aboutGrid.textContent = `${fmtInt(manifest.interpolation.grid_spacing_m)} m`;
   dom.aboutCrs.textContent = manifest.interpolation.crs;
   const defaultLapse = fmt1(manifest.elevation.default_lapse_rate_c_per_km);
+  const lapseMode = manifest.elevation.lapse_mode;
+  const modeNote =
+    lapseMode === "sounding"
+      ? "Modo sounding (experimental): snapshots entre o lançamento da sondagem e 12 h depois usam o Γ da sondagem (se 3–9,5 °C/km); fora dessa janela, Γ fixo."
+      : lapseMode === "regression"
+        ? "Modo regression: usa o Γ empírico das estações reais (n ≥ 6, 3–9,5 °C/km); caso contrário, Γ fixo. A sondagem é diagnóstica."
+        : "Modo fixed: Γ fixo; a regressão empírica entre estações e a sondagem do Galeão são apenas diagnósticos.";
   dom.aboutLapseDetail.textContent =
     manifest.elevation.enabled
-      ? `Correção altimétrica: Γ padrão = ${defaultLapse} °C/km (modo ${manifest.elevation.lapse_mode}). ` +
+      ? `Correção altimétrica: Γ padrão = ${defaultLapse} °C/km (modo ${lapseMode}). ` +
         `As estações são reduzidas ao nível do mar (S = T + Γ·z), o IDW interpola os resíduos e a grade recebe −Γ·z(x). ` +
-        `DEM: ${manifest.elevation.source}, reamostrado de ${fmtInt(manifest.elevation.reference_spacing_m)} m. ` +
-        "A regressão empírica por horário é exibida como diagnóstico e não altera a superfície no modo padrão."
+        `DEM: ${manifest.elevation.source}, reamostrado de ${fmtInt(manifest.elevation.reference_spacing_m)} m. ${modeNote}`
       : "Correção altimétrica desativada nesta geração (Γ = 0).";
   dom.aboutAnomalyDetail.textContent =
     "Modo Anomalia: A(x) = T(x) − T̄área, onde T̄área é a média da superfície interpolada ponderada pela área " +
@@ -231,6 +405,8 @@ function setupAbout(manifest: Manifest): void {
     `Parâmetros desta geração: ${manifest.interpolation.name}, expoente p = ${manifest.interpolation.power}, ` +
     `grade de ${fmtInt(manifest.interpolation.grid_spacing_m)} m e recorte pelo limite municipal. ` +
     `Validação: ${manifest.interpolation.validation}. ${manifest.disclaimer}`;
+  renderAboutSounding(manifest);
+  renderAboutTaf(manifest);
   dom.generatedAt.textContent = formatDateTime(manifest.generated_at);
 
   const statusById = new Map<string, SourceStatus>();
@@ -413,16 +589,30 @@ function updateUi(snapshot: Snapshot): void {
     ? `Há áreas do município a até ${fmt1(snapshot.max_distance_km)} km de uma estação (média de ${fmt1(snapshot.mean_distance_km)} km). A confiança é menor nessas regiões.`
     : `Distância média de ${fmt1(snapshot.mean_distance_km)} km até a estação mais próxima.`;
 
-  if (!anomalyMode && snapshot.model_reference_c !== null && snapshot.model_reference_c !== undefined) {
+  const gammaUsed = snapshot.lapse_rate_c_per_km;
+  const lapseText = gammaUsed > 0 ? `IDW + lapse ${fmt1(gammaUsed)} °C/km` : "IDW puro";
+  dom.methodLine.textContent = `${lapseText} · grade ${fmtInt(manifest.interpolation.grid_spacing_m)} m · ${manifest.interpolation.crs}`;
+
+  const showModel =
+    !anomalyMode && snapshot.model_reference_c !== null && snapshot.model_reference_c !== undefined;
+  const peak = anomalyMode ? null : peakTafForecast(manifest);
+  const showTaf = peak !== null;
+  if (showModel) {
     const fullLocation = manifest.context.open_meteo?.location ?? "Centro";
     const location = fullLocation.startsWith("Centro") ? "Centro" : fullLocation;
     const hour = formatHour(snapshot.model_reference_hour ?? snapshot.reference_time);
-    dom.modelRef.hidden = false;
-    dom.modelRefName.textContent = `Open-Meteo · ${location} · ${hour}`;
-    dom.modelRefValue.textContent = `${fmt1(snapshot.model_reference_c)} °C`;
-  } else {
-    dom.modelRef.hidden = true;
+    dom.modelRefName.textContent = `${location} · ${hour}`;
+    dom.modelRefValue.textContent = `${fmt1(snapshot.model_reference_c as number)} °C`;
   }
+  dom.modelRef.hidden = !showModel;
+  if (peak) {
+    dom.tafRefDetail.textContent = `${peak.icao}${peak.maxAt ? ` · ${formatHour(peak.maxAt)}` : ""}`;
+    dom.tafRefValue.textContent = `${fmt1(peak.maxC)} °C`;
+  }
+  dom.tafRef.hidden = !showTaf;
+  const contextCount = Number(showModel) + Number(showTaf);
+  dom.contextCard.hidden = contextCount === 0;
+  dom.contextCard.classList.toggle("is-single", contextCount === 1);
 
   if (state.legendMode !== mode || state.legendTiles.size !== bands.length) {
     buildLegend(bands);

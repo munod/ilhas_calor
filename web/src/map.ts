@@ -11,7 +11,7 @@ import {
 } from "maplibre-gl";
 import maplibreWorkerUrl from "maplibre-gl/dist/maplibre-gl-worker.mjs?url";
 import { getBairros, type StationsCollection, type SurfaceCollection } from "./api";
-import { bandForTemperature, escapeHtml, fmt1, fmtInt, fmtSigned, formatHour } from "./format";
+import { bandForTemperature, escapeHtml, fmt1, fmtInt, fmtSigned, formatDayHour, formatHour } from "./format";
 import type { Band, Manifest, MapMode, StationProperties } from "./types";
 
 const CARTO_DARK_STYLE_URL = "https://basemaps.cartocdn.com/gl/dark-matter-gl-style/style.json";
@@ -323,17 +323,44 @@ export async function createMapController(
     const anomalyMode = activeMode === "anomaly" && anomaly !== null;
     const activeValue = anomalyMode ? (anomaly as number) : props.temperature_c;
     const band = bandForTemperature(activeValue, activeBands);
-    const humidity = typeof props.humidity_pct === "number" ? `${fmt1(props.humidity_pct)}%` : "—";
+    const humidity =
+      typeof props.humidity_pct === "number"
+        ? `${fmt1(props.humidity_pct)}%${props.humidity_estimated ? " (est.)" : ""}`
+        : "—";
     const elevation = typeof props.elevation_m === "number" ? `${fmtInt(Math.round(props.elevation_m))} m` : "—";
+    const pressure = typeof props.pressure_hpa === "number" ? `${fmtInt(Math.round(props.pressure_hpa))} hPa` : "—";
+    const wind =
+      typeof props.wind_speed_kmh === "number"
+        ? `${fmtInt(Math.round(props.wind_speed_kmh))} km/h${typeof props.wind_dir_deg === "number" ? ` · ${props.wind_dir_deg}°` : ""}`
+        : "—";
     const lag = typeof props.lag_minutes === "number" ? props.lag_minutes : 0;
     const reading = `${formatHour(props.observed_at)}${lag > 0 ? ` · −${lag} min` : ""}`;
-    const source = `${escapeHtml(props.source_label)}${demo ? " · sintético" : ""}`;
+    const weather = typeof props.weather === "string" && props.weather ? ` · ${props.weather}` : "";
+    const source = `${escapeHtml(props.source_label)}${demo ? " · sintético" : ""}${escapeHtml(weather)}`;
     const primary = anomalyMode ? fmtSigned(activeValue) : fmt1(activeValue);
     const secondary = anomalyMode
       ? `${fmt1(props.temperature_c)} °C absoluta`
       : anomaly !== null
         ? `${fmtSigned(anomaly)} °C em relação à média da cidade`
         : "";
+
+    const tafParts: string[] = [];
+    if (typeof props.taf_max_c === "number") {
+      const when = props.taf_max_at ? ` · ${formatDayHour(props.taf_max_at)}` : "";
+      tafParts.push(`<strong>Máx. ${fmt1(props.taf_max_c)} °C</strong>${when}`);
+    }
+    if (typeof props.taf_min_c === "number") {
+      const when = props.taf_min_at ? ` · ${formatDayHour(props.taf_min_at)}` : "";
+      tafParts.push(`Mín. ${fmt1(props.taf_min_c)} °C${when}`);
+    }
+    const tafBlock = tafParts.length
+      ? `<div class="popup-taf"><span class="kicker">Previsão TAF (REDEMET) · não é medição</span><p>${tafParts.join(" &nbsp;|&nbsp; ")}</p></div>`
+      : "";
+    const warnings = Array.isArray(props.aerodrome_warnings) ? props.aerodrome_warnings : [];
+    const warningBlock = warnings.length
+      ? `<p class="popup-warning"><strong>Aviso de aeródromo:</strong> ${escapeHtml(warnings.join(" "))}</p>`
+      : "";
+
     return `
       <div class="popup-card">
         <div class="popup-head">
@@ -347,10 +374,14 @@ export async function createMapController(
         ${secondary ? `<p class="popup-alt">${secondary}</p>` : ""}
         <dl class="popup-meta">
           <div><dt>Bairro</dt><dd>${escapeHtml(props.neighborhood ?? "—")}</dd></div>
-          <div><dt>Umidade</dt><dd>${humidity}</dd></div>
-          <div><dt>Altitude</dt><dd>${elevation}</dd></div>
           <div><dt>Leitura</dt><dd>${escapeHtml(reading)}</dd></div>
+          <div><dt>Umidade</dt><dd>${humidity}</dd></div>
+          <div><dt>Vento</dt><dd>${wind}</dd></div>
+          <div><dt>Pressão</dt><dd>${pressure}</dd></div>
+          <div><dt>Altitude</dt><dd>${elevation}</dd></div>
         </dl>
+        ${tafBlock}
+        ${warningBlock}
         ${
           border
             ? `<p class="popup-role">Estação de borda — fora do município; usada como apoio no IDW.</p>`
