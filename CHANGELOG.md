@@ -8,10 +8,36 @@ contrato da API (`schema_version` do manifesto) pode evoluir junto com o fronten
 
 ## [Não lançado]
 
+### Adicionado
+
+- **Enriquecimento dos aeródromos via REDEMET:** o parser METAR agora extrai ponto de orvalho,
+  QNH, vento (nós → km/h), visibilidade e tempo significativo; a umidade dos aeródromos é
+  calculada por Magnus-Tetens (T/Td) e marcada como estimada.
+- **TAF e avisos de aeródromo:** nova chamada `/aerodromos/status/localidades/{ICAOS}` (REDEMET,
+  cache de 15 min) traz METAR + TAF (máx./mín. previstas TX/TN com validade), categoria
+  operacional e avisos dos 5 aeródromos em uma única requisição. Coordenadas oficiais dos
+  aeródromos atualizadas no cadastro de referência.
+- **Interface de previsão:** popup de estação METAR com TAF (marcado como previsão, não medição),
+  vento, pressão, umidade e avisos; faixa de contexto com “Pico previsto · TAF” ao lado da
+  referência Open-Meteo; lista de TAF por aeródromo no diálogo “Fontes e método”.
+- **Sondagem TEMP do Galeão (83746):** novo conector REDEMET com decodificação TTAA/TTBB
+  (FM 35/WMO), perfil vertical, gradiente superfície–850 hPa por regressão T × z, R² e detecção
+  de inversão nos primeiros 600 m; cache de 6 h (`ILHAS_SOUNDING_CACHE_MINUTES`). O diálogo
+  exibe cartão com Γ, R², inversão e gráfico SVG; inversões geram aviso de build.
+- **Modo `--lapse-mode sounding` (experimental):** usa o Γ da sondagem para snapshots entre o
+  lançamento e 12 h depois (3–9,5 °C/km), com fallback para o Γ fixo; cada snapshot registra
+  `lapse_source` e a linha de método mostra o Γ efetivo.
+- **Pesquisa REDEMET documentada:** `docs/FONTES.md` ganhou a seção v3 com os 16 produtos,
+  endpoints, testes ao vivo, limites, decisão de adoção e o registro de que AMDAR respondeu 404
+  e Meteograma/Radar/Satélite ficam para a Fase 3.
+- **Testes:** suíte ampliada de 35 para 46 testes (TAF/status/avisos, enriquecimento METAR,
+  decodificação TEMP real e sintética, cache/TTL de sondagem, fallback do modo sounding).
+
 ### Planejado
 
 - Validar o conector INMET com token real (hoje coberto por testes com resposta simulada).
-- Testes de integração ao vivo da API REDEMET em ambiente de CI com credencial dedicada.
+- Fase 3: Meteograma (séries horárias de 96 h), radar do Pico do Couto e eventual AMDAR
+  (rota documentada indisponível em 27/12/2026).
 - Normal climatológica e anomalia histórica por horário/dia.
 - Camada opcional de confiança espacial e séries por bairro.
 - Licença de código definida pelo mantenedor.

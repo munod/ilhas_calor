@@ -58,7 +58,7 @@ Blocos de topo:
 | `bands[]` | Faixas absolutas: `index`, `min_c`, `max_c`, `label`, `short`, `color`. |
 | `snapshots[]` | Lista ordenada por horário; o último é o mais recente. |
 | `latest_snapshot_id` | ID do snapshot mais recente. |
-| `context` | `open_meteo` (status/horas) e `metar_provider` (`REDEMET`, `Aviation Weather Center (NOAA)` ou `null`). |
+| `context` | `open_meteo` (status/horas), `metar_provider` (`REDEMET`, `Aviation Weather Center (NOAA)` ou `null`), `aerodrome_bulletins` (TAF/avisos/categoria por ICAO) e `sounding` (sondagem TEMP do Galeão ou `null`). |
 | `sources[]` | Catálogo para o diálogo de fontes: `id`, `name`, `url`, `license`, `note`. |
 | `build` | `mode`, `demo_sensors`, `force_refresh`, `cache_ttl_minutes`, `has_border_stations`, `sources_status[]`, `warnings[]`. |
 | `disclaimer` | Texto de limitação exibido no diálogo. |
@@ -86,6 +86,7 @@ Blocos de topo:
 | `anomaly_area_km2` | objeto | Área por índice de faixa de anomalia presente. |
 | `validation` | objeto | `n`, `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `baseline_mae_c`, `elevation_adjusted`. |
 | `lapse_rate_c_per_km` | number | Γ aplicado no snapshot. |
+| `lapse_source` | string | Origem do Γ: `fixed`, `regression`, `sounding` (experimental) ou `disabled`. |
 | `empirical_lapse_c_per_km` | number \| null | Γ estimado por regressão (diagnóstico). |
 | `elevation_adjusted` | bool | Se o lapse foi aplicado. |
 | `max_lag_minutes` | int | Maior defasagem entre leitura e referência. |
@@ -159,12 +160,60 @@ Propriedades por feição:
 | `is_demo` | `true` para sensores sintéticos. |
 | `temperature_c` | Temperatura observada/gerada em °C. |
 | `anomaly_c` | `temperature_c − city_mean_c`. |
-| `humidity_pct` | Umidade relativa ou `null`. |
+| `humidity_pct`, `humidity_estimated` | Umidade relativa; `humidity_estimated=true` quando calculada de T/Td de METAR (1 °C de resolução). |
+| `dewpoint_c`, `pressure_hpa` | Ponto de orvalho (°C) e QNH (hPa) do METAR; `null` quando não disponível. |
+| `wind_dir_deg`, `wind_speed_kmh`, `visibility_m`, `weather` | Vento (direção e km/h), visibilidade (m; 10000 para CAVOK) e tempo significativo (ex.: `-TSRA`). |
 | `elevation_m` | Altitude amostrada no DEM. |
 | `observed_at`, `observed_at_utc` | Horário da leitura (local com offset e UTC). |
 | `lag_minutes` | Defasagem inteira em minutos até o horário de referência. |
 | `neighborhood` | Bairro obtido por interseção espacial. |
 | `description` | Texto de apoio (ex.: aviso de sensor sintético ou aeródromo). |
+| `taf_max_c`, `taf_max_at`, `taf_min_c`, `taf_min_at`, `taf_valid_to` | Previsão TAF vigente para estações METAR (UTC em ISO 8601); **previsão, não medição**; `null` sem REDEMET. |
+| `aerodrome_category`, `aerodrome_weather`, `aerodrome_warnings` | Categoria operacional (`g`/`y`/`r`), tempo significativo e avisos de aeródromo (lista). |
+
+#### Contexto de aeródromos e sondagem
+
+```json
+{
+  "aerodrome_bulletins": {
+    "provider": "REDEMET",
+    "aerodromes": {
+      "SBJR": {
+        "icao": "SBJR",
+        "name": "Aeroporto de Jacarepaguá",
+        "category": "g",
+        "taf": {
+          "valid_from": "2026-12-27T18:00:00Z",
+          "valid_to": "2026-12-28T06:00:00Z",
+          "max_c": 40.0,
+          "max_at": "2026-12-27T18:00:00Z",
+          "min_c": 29.0,
+          "min_at": "2026-12-28T00:00:00Z"
+        },
+        "warnings": []
+      }
+    }
+  },
+  "sounding": {
+    "station": "83746",
+    "station_name": "Galeão — Aeroporto Internacional",
+    "valid_at": "2026-12-27T12:00:00Z",
+    "surface_temperature_c": 33.8,
+    "surface_pressure_hpa": 1009.0,
+    "lapse_c_per_km": 5.58,
+    "lapse_r2": 0.968,
+    "inversion": false,
+    "inversion_depth_m": null,
+    "levels": [
+      { "pressure_hpa": 1009.0, "height_m": 9.0, "temperature_c": 33.8, "dewpoint_c": 21.8, "kind": "surface" }
+    ]
+  }
+}
+```
+
+`context.sounding` é `null` sem chave REDEMET/cache; `aerodrome_bulletins.aerodromes` fica `{}`.
+O Γ da sondagem só é aplicado no modo `sounding` (experimental) para snapshots entre `valid_at` e
+12 h depois; nos demais modos é apenas diagnóstico.
 
 ### `GET /api/bairros.geojson` e `GET /api/municipio.geojson`
 

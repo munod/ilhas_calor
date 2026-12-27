@@ -68,6 +68,14 @@ escolhida é registrada em `lag_minutes` e exibida no popup (“Leitura 17:00 ·
   ou de topo pode ser um sinal real de microclima. O LOO e os avisos tornam o erro visível.
 - O parser METAR lê o grupo `TT/DD` (com prefixo `M` para negativos), prioriza o relatório mais
   recente até a referência e trata SPECI como qualquer outro relatório datado.
+- Do METAR também são extraídos **ponto de orvalho**, **QNH**, **vento** (direção e velocidade
+  convertida de nós para km/h), **visibilidade** e **tempo significativo** (ex.: `-TSRA`,
+  `VCSH`, `BR`). A umidade relativa dos aeródromos é calculada por Magnus-Tetens a partir de
+  T/Td e marcada como **estimada** (`humidity_estimated=true`), pois T e Td têm resolução de
+  1 °C; nas estações do Alerta Rio a umidade é medida.
+- **TAF e avisos de aeródromo não são medições** e não entram no IDW. A previsão de máxima e
+  mínima (`TX`/`TN`) é associada a cada estação METAR apenas para exibição (popup, card de
+  pico previsto e diálogo), com data/hora local e a ressalva de que é previsão.
 
 ### 3.4 Cache e coleta
 
@@ -78,6 +86,42 @@ escolhida é registrada em `lag_minutes` e exibida no popup (“Leitura 17:00 ·
   não são consultados a cada minuto.
 - Chaves da REDEMET e token do INMET são enviados em URL/query; os loggers `httpx` e
   `httpcore` ficam em WARNING e nenhuma mensagem de erro replica a URL.
+- A sondagem TEMP do Galeão tem cache próprio de **6 h** (`ILHAS_SOUNDING_CACHE_MINUTES`), pois
+  há apenas dois lançamentos por dia (00Z e 12Z); a categoria/avisos/TAF usam o mesmo TTL de
+  15 min do METAR.
+
+### 3.5 Previsão TAF e avisos de aeródromo
+
+- Fonte: resposta de `/aerodromos/status/localidades/{SBGL,SBRJ,SBJR,SBSC,SBAF}` (REDEMET), uma
+  chamada por build com cache de 15 min. Cada linha contém METAR + TAF + avisos.
+- Do TAF são extraídos validade (`DDHH/DDHH`, com hora `24` normalizada para 00Z do dia
+  seguinte), `TX` (máxima) e `TN` (mínima) com seus instantes UTC; escolhe-se a maior máxima e a
+  menor mínima dentro da validade. Ex.: SBJR `TX40/2718Z` → 40 °C às 15:00 local.
+- Esses valores são **previsão**, não observação; aparecem no popup da estação, num card de
+  contexto (“Pico previsto · TAF”) e no diálogo. Sem chave REDEMET, TAF e avisos ficam ausentes
+  e o fallback NOAA continua fornecendo apenas METAR.
+
+### 3.6 Sondagem TEMP do Galeão (83746)
+
+- Fonte: `/mensagens/temp?estacao=83746&data_ini=...&data_fim=...` (REDEMET), com partes
+  TTAA/TTBB/TTCC/TTDD de 00Z (21:00 local) e 12Z (09:00 local). O build seleciona a sondagem
+  mais recente já completa (margem de 15 min após o horário nominal) e não usa sondagens
+  futuras em snapshots anteriores (sem look-ahead).
+- Decodificação FM 35/WMO: temperatura `TTTa` em décimos, com sinal negativo quando `Ta` é
+  ímpar; depressão do ponto de orvalho `DD` em décimos se ≤ 50, ou graus inteiros + 50 se > 50;
+  alturas geopotenciais de TTAA convertidas pela tabela padrão (ex.: 850 hPa = 1000 + HHH;
+  700 hPa = 3000 + HHH ou 2000 + HHH); níveis significativos de TTBB (pares `nnPPP TTTaDD` até
+  `21212`) recebem altura por interpolação linear em `ln(pressão)` entre os níveis obrigatórios.
+- **Gradiente da sondagem:** regressão linear de `T × z` usando todos os níveis entre a
+  superfície e 850 hPa (obrigatórios + significativos), resultando em `Γsondagem = −inclinação·1000`
+  (°C/km) e `R²`. Em 27/12 12Z: 5,58 °C/km, R² = 0,968, superfície 33,8 °C/1009 hPa.
+- **Inversão:** entre os níveis até 600 m acima da estação, se a temperatura máxima exceder a
+  superfície em mais de 0,2 °C e ocorrer acima de 30 m, marca-se `inversion=true` com
+  profundidade e intensidade (`+ΔT`). O caso 12Z não apresentou inversão; uma mensagem 00Z
+  sintética com 31,2 °C na superfície e 33,2 °C a 80 m é usada nos testes para validar a
+  detecção.
+- A sondagem é **diagnóstica** por padrão e aparece no diálogo com mini-gráfico T/Td × altitude.
+  Quando há inversão, um aviso é adicionado aos avisos de build.
 
 ## 4. Correção altimétrica (SRTM + lapse rate)
 
@@ -122,6 +166,17 @@ preservando o aquecimento relativo das baixadas urbanas.
   3,0 ≤ Γemp ≤ 9,5 °C/km; caso contrário, mantém-se o Γ fixo. O padrão é `fixed`, pois com
   poucos pontos a regressão pode confundir altitude com aquecimento urbano (a própria
   regressão empírica acima é mais íngreme que o gradiente ambiental).
+- **Modo `sounding` (experimental):** com `--lapse-mode sounding` /
+  `ILHAS_LAPSE_MODE=sounding`, o Γ de um snapshot é o Γ da sondagem TEMP do Galeão
+  (`Γsondagem`, seção 3.6) **somente** quando o horário de referência está entre o lançamento da
+  sondagem e 12 h depois e 3,0 ≤ Γsondagem ≤ 9,5 °C/km. Fora dessa janela, ou sem sondagem
+  disponível, usa-se o Γ fixo. Cada snapshot registra `lapse_rate_c_per_km` e `lapse_source`
+  (`fixed`, `regression`, `sounding` ou `disabled`), e a linha de método do painel mostra o Γ
+  efetivamente usado. O modo é experimental porque há apenas duas sondagens por dia, em um
+  único ponto (Galeão), e o gradiente da camada superficial pode diferir do gradiente entre a
+  superfície e 850 hPa; por isso o padrão permanece `fixed` em 6,5 °C/km. O LOO deve ser
+  acompanhado: em 27/12/2026 o modo `sounding` melhorou o MAE às 18:00 (0,98 °C contra 1,23 °C
+  do IDW puro) mas piorou às 09:00 (1,79 °C contra 1,62 °C), reforçando o caráter experimental.
 
 ## 5. IDW, grade e faixas térmicas
 
@@ -199,6 +254,12 @@ wᵢ(x) = 1 / dᵢ(x)^p,   p = 2 (padrão; configurável com --power)
    não têm validade científica e são sinalizados em todos os canais.
 7. **Anomalia:** é espacial e instantânea; não substitui anomalia climatológica (dia/mês) nem
    índice de ilha de calor urbana baseado em estação rural de referência.
+8. **TAF:** máxima/mínima previstas são previsão de aeródromo (graus inteiros, validade própria),
+   não medição; podem estar defasadas em relação ao horário selecionado e só existem quando a
+   REDEMET responde.
+9. **Sondagem TEMP:** há apenas 00Z/12Z no Galeão; o gradiente superfície–850 hPa pode ser
+   diferente do gradiente local da camada urbana, e inversões noturnas/da manhã reduzem a
+   validade do lapse. O modo `sounding` é experimental e limitado a 12 h após o lançamento.
 
 ## 9. Reprodutibilidade
 
@@ -206,7 +267,7 @@ wᵢ(x) = 1 / dᵢ(x)^p,   p = 2 (padrão; configurável com --power)
 uv sync
 uv run ilhas dem          # opcional: regenera o DEM de referência a partir dos tiles
 uv run ilhas build        # coleta + processamento + manifesto
-uv run pytest -q          # 35 testes
+uv run pytest -q          # 46 testes
 ```
 
 - Cadastros e geometrias em `data/reference/` são versionados; dados brutos e processados não.
@@ -221,6 +282,12 @@ uv run pytest -q          # 35 testes
 - Atmosfera padrão / gradiente térmico vertical de 6,5 °C/km (referência ambiental usual).
 - SRTM / Skadi Terrain Tiles: <https://registry.opendata.aws/terrain-tiles/>.
 - REDEMET/DECEA — API e mensagem METAR: <https://ajuda.decea.mil.br/artigos/api-redemet-mensagem-metar>.
+- REDEMET/DECEA — Aeródromos Status e Mensagem TAF:
+  <https://ajuda.decea.mil.br/base-de-conhecimento/api-redemet-aerodromos-status/> e
+  <https://ajuda.decea.mil.br/artigos/api-redemet-mensagem-taf>.
+- REDEMET/DECEA — Mensagem TEMP (sondagem): <https://ajuda.decea.mil.br/artigos/api-redemet-mensagem-temp>.
+- WMO — Código TEMP (FM 35) e tabelas de codificação de temperatura/altura (referenciadas em
+  guias de decodificação de sondagens, ex.: Met Office Factsheet 13 e WXP).
 - NOAA/NWS Aviation Weather Center — Data API: <https://aviationweather.gov/data/api/>.
 - Open-Meteo — Documentação: <https://open-meteo.com/en/docs>.
 - INMET — Portal e Tabela de Estações: <https://portal.inmet.gov.br/> e

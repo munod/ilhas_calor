@@ -66,7 +66,8 @@ Princípios:
 | `ilhas_calor/processing/contours.py` | Conversão de grade → faixas vetoriais com `contourpy`, recorte com `shapely`, simplificação e GeoJSON. |
 | `ilhas_calor/processing/qc.py` | Filtro de temperaturas finitas e plausíveis (−10 °C a 55 °C). |
 | `ilhas_calor/sources/alerta.py` | Coleta e parsing das páginas de 15 min do Alerta Rio; cache por dia/estação em `data/raw/alerta`. |
-| `ilhas_calor/sources/redemet.py` | METAR/SPECI: API oficial REDEMET (com chave) e fallback NOAA; parsing de mensagem bruta, cache com TTL. |
+| `ilhas_calor/sources/redemet.py` | METAR/SPECI (REDEMET oficial com chave; fallback NOAA) com Td, QNH, vento, visibilidade e tempo; TAF/avisos/categoria via `/aerodromos/status/localidades/...`; parsing de TAF (TX/TN, validade) e cache com TTL. |
+| `ilhas_calor/sources/temp_sounding.py` | Sondagem TEMP do Galeão (83746) via REDEMET: decodificação TTAA/TTBB (FM 35), perfil vertical, Γ superfície–850 hPa e inversão nos primeiros 600 m; cache de 6 h. |
 | `ilhas_calor/sources/inmet.py` | Catálogo versionado e coleta autenticada (`TEM_INS`, UTC → local) das 6 estações (4 no município + 2 de borda). |
 | `ilhas_calor/sources/sensors.py` | Importação do CSV de sensores próprios; validação, deduplicação e normalização de fuso. |
 | `ilhas_calor/sources/demo_sensors.py` | 7 sensores sintéticos com curva diurna determinística; usados apenas para demonstração. |
@@ -82,6 +83,12 @@ Princípios:
    - METAR/SPECI: REDEMET quando `REDEMET_API_KEY` está definido; se não houver chave ou a
      chamada falhar, NOAA Aviation Weather Center. O provedor efetivo vai para
      `manifest.context.metar_provider` e para `build.sources_status`.
+   - Boletins de aeródromo: com a mesma chave REDEMET, uma chamada a
+     `/aerodromos/status/localidades/{5 ICAOs}` retorna TAF (TX/TN), avisos, categoria e
+     coordenadas oficiais; o resultado vai para `manifest.context.aerodrome_bulletins` e os
+     campos de previsão são anexados às estações METAR.
+   - Sondagem TEMP: com a chave REDEMET, `/mensagens/temp` do Galeão (83746) é decodificada
+     (TTAA/TTBB) em `context.sounding`; sem chave, fica ausente e o modo `sounding` cai no Γ fixo.
    - INMET: ignora sem token; com token consulta os 6 códigos catalogados.
    - CSV próprio em `data/sensors.csv` e Open-Meteo para referência do Centro.
 2. **Horários de referência** — todos os horários cheios presentes em fontes reais + o último
@@ -96,7 +103,8 @@ Princípios:
 5. **Demonstração** — se `demo_sensors` estiver ativo e houver menos de 12 observações reais
    **no município**, entram os sensores sintéticos mais distantes das observações reais até
    completar 12. Estações de borda não contam para a meta.
-6. **Superfície** — DEM + lapse rate → IDW dos resíduos → grade; contornos absolutos e de
+6. **Superfície** — DEM + lapse rate (Γ fixo, empírico ou, no modo experimental `sounding`,
+   Γ da sondagem dentro da janela de 12 h) → IDW dos resíduos → grade; contornos absolutos e de
    anomalia; recorte pelo limite municipal; simplificação de 18 m em UTM.
 7. **Publicação** — GeoJSONs e manifesto são escritos em diretório temporário; o diretório
    `data/processed/` é trocado por `rename` e o backup temporário é removido.
@@ -117,8 +125,11 @@ Blocos principais:
 - `bands`: 9 faixas absolutas de 2 °C (`<22` até `≥36`).
 - `snapshots[]`: metadados por horário (ver abaixo).
 - `sources`: catálogo de fontes exibido no diálogo “Fontes e método”.
-- `context`: `open_meteo` (status) e `metar_provider`.
-- `build`: modo, opções, TTL, `sources_status[]` e avisos.
+- `context`: `open_meteo` (status), `metar_provider`, `aerodrome_bulletins` (`provider` +
+  `aerodromes[ICAO]` com nome, coordenadas, categoria, tempo, `taf` — `valid_from`, `valid_to`,
+  `max_c`, `max_at`, `min_c`, `min_at` — e `warnings[]`) e `sounding` (estação 83746, horário
+  UTC, superfície, Γ, R², inversão, níveis e perfil) ou `null`.
+- `build`: modo, opções, TTL, `sources_status[]` (inclui `redemet_taf` e `redemet_temp`) e avisos.
 
 Campos de cada snapshot (os mais usados):
 
@@ -137,7 +148,7 @@ Campos de cada snapshot (os mais usados):
 | `anomaly_min_c`, `anomaly_max_c` | Extremos da anomalia. |
 | `band_area_km2`, `anomaly_area_km2` | Área de cada faixa presente, indexada pelo número da faixa. |
 | `validation` | LOO nas estações reais do município: `mae_c`, `rmse_c`, `bias_c`, `max_abs_error_c`, `n`, `baseline_mae_c`, `elevation_adjusted`. |
-| `lapse_rate_c_per_km`, `empirical_lapse_c_per_km` | Γ aplicado e diagnóstico empírico do horário. |
+| `lapse_rate_c_per_km`, `lapse_source`, `empirical_lapse_c_per_km` | Γ aplicado, origem (`fixed`/`regression`/`sounding`/`disabled`) e diagnóstico empírico do horário. |
 | `max_lag_minutes` | Maior defasagem entre observação e horário de referência. |
 | `max_distance_km`, `mean_distance_km` | Distância de células do município até a estação mais próxima. |
 | `warnings[]` | Avisos específicos do snapshot. |
@@ -149,16 +160,19 @@ Campos de cada snapshot (os mais usados):
   `short`, `min_c`, `max_c`, `color`, `area_km2`; geometria Polygon/MultiPolygon em WGS84.
 - `surface-anomaly.geojson`: mesma estrutura para as 8 faixas de anomalia.
 - `stations.geojson`: pontos com `id`, `name`, `source`, `source_label`, `provider`, `role`
-  (`city`/`border`), `is_demo`, `temperature_c`, `anomaly_c`, `humidity_pct`, `elevation_m`,
-  `observed_at`, `observed_at_utc`, `lag_minutes`, `neighborhood`, `operator_id`,
-  `description`.
+  (`city`/`border`), `is_demo`, `temperature_c`, `anomaly_c`, `humidity_pct`,
+  `humidity_estimated`, `dewpoint_c`, `pressure_hpa`, `wind_dir_deg`, `wind_speed_kmh`,
+  `visibility_m`, `weather`, `elevation_m`, `observed_at`, `observed_at_utc`, `lag_minutes`,
+  `neighborhood`, `operator_id`, `description` e, para METAR, os campos de previsão
+  `taf_max_c`, `taf_max_at`, `taf_min_c`, `taf_min_at`, `taf_valid_to`, `aerodrome_category`,
+  `aerodrome_weather`, `aerodrome_warnings`.
 
 ## Armazenamento
 
 | Caminho | Conteúdo | Versionado? |
 | --- | --- | --- |
 | `data/reference/` | Limite e bairros simplificados, DEM 250 m + metadados, cadastros Alerta/INMET/METAR. | Sim |
-| `data/raw/` | Caches brutos: HTML do Alerta, JSON do INMET, METAR (REDEMET/NOAA), Open-Meteo, tiles SRTM. | Não |
+| `data/raw/` | Caches brutos: HTML do Alerta, JSON do INMET, METAR (REDEMET/NOAA), Status/TAF (`redemet/status`), sondagem TEMP (`redemet/temp`), Open-Meteo, tiles SRTM. | Não |
 | `data/processed/` | Manifesto, GeoJSONs por snapshot, limites para o frontend. | Não |
 | `data/sensors.csv` | Sensores próprios do operador. | Não |
 | `web/dist/` | Build de produção do frontend. | Não |
@@ -173,9 +187,11 @@ Campos de cada snapshot (os mais usados):
   renomeado para `.processed.bak-...` e removido após a troca. Em caso de erro, o antigo
   permanece e o temporário é apagado. A API tolera a janela mínima sem manifesto com
   pequenas retentativas de leitura.
-- **Cache de METAR:** arquivos `data/raw/metar/{redemet,noaa}/latest.json` com TTL de 15 min
-  por `mtime`; `--no-cache` ignora o TTL; `--offline` sempre usa o cache. Cache expirado ainda
-  serve como fallback se a rede falhar.
+- **Cache de METAR/TAF:** arquivos `data/raw/metar/{redemet,noaa}/latest.json` e
+  `data/raw/redemet/status/latest.json` com TTL de 15 min por `mtime`; `--no-cache` ignora o
+  TTL; `--offline` sempre usa o cache. Cache expirado ainda serve como fallback se a rede falhar.
+- **Cache da sondagem TEMP:** `data/raw/redemet/temp/latest.json` com TTL de 6 h
+  (`ILHAS_SOUNDING_CACHE_MINUTES`), pois as sondagens são lançadas apenas às 00Z e 12Z.
 - **Refresh do servidor:** task `asyncio` no `lifespan` do FastAPI. Ao iniciar, se o manifesto
   tiver menos de 20 min, dorme o tempo restante; depois executa o build em thread
   (`asyncio.to_thread`), registra falhas sem derrubar o servidor e repete a cada 20 min.
@@ -211,6 +227,14 @@ Decisões de interface:
   atualiza expressões de cor, legenda, rótulos e cards. O modo é preservado ao mudar o horário.
 - O card “Pontos no município” mostra `city_total_station_count`; estações de borda entram no
   IDW e no tooltip, mas não são contadas na meta.
+- Faixa de contexto no modo absoluto: duas células compactas com referência Open-Meteo
+  (modelo) e pico previsto pelo TAF (aeródromo, horário local e °C), ocultas no modo anomalia.
+- Popup de estação METAR: umidade (medida ou estimada por T/Td), vento, pressão, tempo
+  significativo e bloco “Previsão TAF (não é medição)” com máxima/mínima previstas e avisos de
+  aeródromo; popups de estações Alerta/sensores mostram “—” quando o campo não se aplica.
+- Diálogo “Fontes e método”: lista TAF por aeródromo, cartão da sondagem TEMP (Γ, R², inversão
+  e gráfico SVG de temperatura/ponto de orvalho × altitude) e status das fontes
+  `redemet_taf`/`redemet_temp`.
 - `#debug` na URL expõe `window.__ilhasMap` para testes de interface; não altera a experiência
   normal.
 - O worker do MapLibre 6 é emitido pelo Vite via import `?url` e registrado com
@@ -226,6 +250,8 @@ Decisões de interface:
 | Anomalia pela média ponderada da área municipal | Independe da distribuição irregular das estações e zera a média da cidade. | Muda se o limite municipal ou a máscara de células mudar; não é anomalia climática histórica. |
 | Polígonos de contorno em vez de raster | Vetorial, inspecionável, com área por faixa e popup; renderização nítida no MapLibre. | Arquivos maiores que raster; simplificação de 18 m suaviza detalhes. |
 | METAR via REDEMET com fallback NOAA | Mantém a fonte oficial quando há chave e garante funcionamento sem credencial. | NOAA não é REDEMET; METAR tem 1 °C de resolução e sítio aeroportuário. |
+| TAF/avisos via `/aerodromos/status` (1 chamada) | Previsão de pico, categoria e avisos com custo mínimo de chamadas; o texto agrega METAR + TAF + avisos. | TAF é previsão (graus inteiros), não medição; indisponível sem chave REDEMET. |
+| Sondagem TEMP como diagnóstico e modo `sounding` experimental | Gradiente real da baixa troposfera e detecção de inversão sem custo alto (cache de 6 h). | Apenas Galeão, 2×/dia; Γ superfície–850 hPa pode diferir da camada urbana; janela de 12 h no modo sounding. |
 | Demonstração limitada a 12 pontos no município | Permite demonstrar a malha-alvo sem mascarar a ausência de sensores físicos. | Valores sintéticos não servem para análise; aparecem em avisos e popups. |
 | Sem banco de dados | O volume é pequeno (dezenas de GeoJSONs) e artefatos versionáveis por build simplificam deploy e cache. | Não há consulta histórica arbitrária; o histórico é o conjunto de snapshots gerados. |
 

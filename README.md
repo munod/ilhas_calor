@@ -38,11 +38,19 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
 - **Mais estações reais:** 5 Alerta Rio + 5 aeródromos via METAR/SPECI (REDEMET quando há
   chave; NOAA como fallback público). INMET opcional com token, incluindo A603 (Xerém) e A601
   (Seropédica) como estações de **borda**.
+- **Aeródromos enriquecidos:** METAR com ponto de orvalho, QNH, vento, visibilidade e tempo
+  significativo; TAF vigente (máx./mín. previstas), avisos e categoria operacional via
+  `/aerodromos/status` da REDEMET, exibidos como **previsão** (nunca misturados ao IDW).
+- **Sondagem TEMP do Galeão:** perfil vertical 00Z/12Z decodificado (TTAA/TTBB) para Γ
+  superfície–850 hPa, R², detecção de inversão e gráfico no diálogo. O modo
+  `--lapse-mode sounding` (experimental) usa esse Γ por até 12 h após o lançamento, com fallback
+  para o Γ fixo.
 - **Demonstração transparente:** sensores sintéticos completam a malha até **12 pontos no
   município**, nunca substituem dados reais e são omitidos automaticamente a partir de 12
   observações reais no município.
-- **Atualização automática:** cache TTL de 15 min para METAR; o servidor reconstrói o mapa a
-  cada 20 min e o frontend revalida o manifesto a cada 5 min e ao voltar para a aba.
+- **Atualização automática:** cache TTL de 15 min para METAR/TAF (6 h para a sondagem); o
+  servidor reconstrói o mapa a cada 20 min e o frontend revalida o manifesto a cada 5 min e ao
+  voltar para a aba.
 - **Operação local ou em rede:** API e frontend no mesmo processo (`ilhas serve`), sem banco de
   dados; artefatos estáticos com troca atômica e lock de build.
 
@@ -76,13 +84,17 @@ Mais detalhes de instalação, serviço systemd, proxy reverso e firewall em
 
 Exemplo real de **27/12/2026** (os números mudam a cada atualização):
 
-- **20 snapshots**, de 26/12 23:00 a 27/12 17:15; o último vem selecionado ao abrir.
-- **12 pontos no IDW** no snapshot 17:15: 5 Alerta Rio + 5 METAR (REDEMET) + 2 sensores de
+- **19 snapshots**, de 27/12 00:00 a 18:00; o último vem selecionado ao abrir.
+- **12 pontos no IDW** no snapshot 18:00: 5 Alerta Rio + 5 METAR (REDEMET) + 2 sensores de
   demonstração (10 reais no município; meta de 12 completada pela demonstração).
-- Média da cidade: **31,17 °C**; superfície estimada entre 24,6 °C e 33,8 °C (topos dos maciços
+- Média da cidade: **30,44 °C**; superfície estimada entre 23,7 °C e 33,3 °C (topos dos maciços
   mais frios).
-- LOO nas 10 estações reais do município: MAE **0,99 °C** com lapse contra **1,21 °C** no IDW
-  puro; Γ empírico diagnóstico de 9,57 °C/km (não usado no modo padrão `fixed`).
+- LOO nas 10 estações reais do município: MAE **0,94 °C** com lapse contra **1,23 °C** no IDW
+  puro; Γ empírico diagnóstico de 10,27 °C/km (não usado no modo padrão `fixed`).
+- **Sondagem TEMP do Galeão (12Z, 09:00 local):** Γ = **5,58 °C/km** (R² = 0,968), sem inversão
+  nos primeiros 600 m; fica disponível como diagnóstico e no modo experimental `sounding`.
+- **TAF vigente (REDEMET):** pico previsto de **40 °C no SBJR (Jacarepaguá) às 15:00**; SBGL 36 °C,
+  SBRJ 34 °C, SBAF 32 °C, SBSC 30 °C; nenhum aviso de aeródromo na captura.
 - Cobertura máxima de 17,2 km até uma estação; há aviso de baixa confiança nas bordas Oeste/Sul.
 - Com `INMET_TOKEN`: 14 estações reais no município + 2 de borda, sem sensores de demonstração.
 
@@ -93,7 +105,7 @@ Pesquisa completa, endpoints testados, formatos e licenças em [docs/FONTES.md](
 | Fonte | Obtenção | Uso |
 | --- | --- | --- |
 | **Alerta Rio / Geo-Rio** | Tabelas HTML públicas em `websempre.rio.rj.gov.br` (relatórios de 15 min); coordenadas no FeatureServer `Estacoes_AlertaRio`. | 5 estações com temperatura na captura (das 8 meteorológicas; 33 pluviômetros cadastrados). |
-| **REDEMET / DECEA** | API oficial `api-redemet.decea.mil.br/mensagens/metar/{ICAOS}` com `REDEMET_API_KEY` (cadastro exigido). | Fonte preferencial de METAR/SPECI dos 5 aeródromos: SBGL, SBRJ, SBJR, SBSC, SBAF. |
+| **REDEMET / DECEA** | API oficial com `REDEMET_API_KEY` (cadastro exigido): `/mensagens/metar/{ICAOS}`, `/aerodromos/status/localidades/{ICAOS}` e `/mensagens/temp?estacao=83746`. | METAR/SPECI dos 5 aeródromos (SBGL, SBRJ, SBJR, SBSC, SBAF), TAF/avisos/categoria e sondagem TEMP do Galeão. |
 | **Aviation Weather Center (NOAA)** | `aviationweather.gov/api/data/metar`, pública sem chave. | Fallback automático quando não há chave REDEMET ou a API oficial falha. |
 | **INMET** | Catálogo público `apitempo.inmet.gov.br/estacoes/T`; observações horárias via `/token/estacao/...` (`INMET_TOKEN`). | 4 estações no município (A652, A636, A621, A602) + A603 e A601 como borda. |
 | **Open-Meteo** | API pública sem chave (`/v1/forecast`), CC BY 4.0 para uso não comercial. | Referência horária do modelo para o Centro; **não entra no IDW**. |
@@ -113,6 +125,9 @@ Pesquisa completa, endpoints testados, formatos e licenças em [docs/FONTES.md](
    O último retrato é o horário mais recente com a maior cobertura do Alerta Rio.
 2. **Lapse rate:** `Sᵢ = Tᵢ + Γ·zᵢ`, IDW dos resíduos `rᵢ = Sᵢ − S̄` e
    `T(x) = S̄ − Γ·z(x) + r(x)`. Em cada estação o valor observado é recuperado exatamente.
+   Γ é fixo (6,5 °C/km) por padrão, empírico em `regression` ou, no modo experimental
+   `sounding`, igual ao Γ da sondagem do Galeão entre o lançamento e 12 h depois (com fallback
+   fixo). Cada snapshot registra `lapse_source`.
 3. **IDW:** distâncias em UTM 23S (`EPSG:31983`), `p = 2`, grade de 250 m (153 × 292 nós no
    recorte atual), contornos com `contourpy`, recorte por `shapely` e simplificação de 18 m.
 4. **Anomalia:** `A(x) = T(x) − T̄área`, com `T̄área` = média das células de igual área dentro
@@ -127,12 +142,14 @@ Formulas, regras completas e limitações em [docs/METODOLOGIA.md](docs/METODOLO
 
 Copie `.env.example` para `.env` e preencha apenas o que tiver:
 
-- **`REDEMET_API_KEY`** — chave da API oficial REDEMET/DECEA. Fica somente no `.env`; não é
-  gravada em cache, manifesto, GeoJSON ou logs. Se a REDEMET falhar, o fallback NOAA é usado.
+- **`REDEMET_API_KEY`** — chave da API oficial REDEMET/DECEA. Habilita METAR/SPECI enriquecido,
+  TAF/avisos/categoria e a sondagem TEMP do Galeão. Fica somente no `.env`; não é gravada em
+  cache, manifesto, GeoJSON ou logs. Se a REDEMET falhar, o fallback NOAA mantém o METAR, mas
+  TAF e sondagem ficam ausentes.
 - **`INMET_TOKEN`** — token do INMET para as 6 estações (4 no município + 2 de borda).
 - Outras variáveis (`ILHAS_DEMO_SENSORS`, `ILHAS_LAPSE_RATE_C_PER_KM`, `ILHAS_LAPSE_MODE`,
-  `ILHAS_CACHE_TTL_MINUTES`, `ILHAS_REFRESH_MINUTES`, `ILHAS_METAR_HOURS`, etc.) estão em
-  [docs/OPERACAO.md](docs/OPERACAO.md) e no `.env.example`.
+  `ILHAS_CACHE_TTL_MINUTES`, `ILHAS_SOUNDING_CACHE_MINUTES`, `ILHAS_REFRESH_MINUTES`,
+  `ILHAS_METAR_HOURS`, etc.) estão em [docs/OPERACAO.md](docs/OPERACAO.md) e no `.env.example`.
 
 ## Sensores próprios
 
@@ -159,6 +176,7 @@ Exemplo ilustrativo em [`data/sensors.example.csv`](data/sensors.example.csv).
 | `uv run ilhas build --no-demo-sensors` | Somente observações reais. |
 | `uv run ilhas build --no-cache` | Ignora o TTL de 15 min e força coleta de METAR. |
 | `uv run ilhas build --no-lapse` / `--lapse-rate 7` / `--lapse-mode regression` | Controla a correção altimétrica. |
+| `uv run ilhas build --lapse-mode sounding` | Modo experimental: usa o Γ da sondagem TEMP do Galeão por até 12 h, com fallback fixo. |
 | `uv run ilhas build --grid 300 --power 2` | Ajusta grade (m) e expoente do IDW. |
 | `uv run ilhas serve [--host 0.0.0.0] [--port 8765]` | API + frontend + refresh automático (20 min). |
 
@@ -172,35 +190,42 @@ Rotas: `/api/health`, `/api/manifest`, `/api/snapshots/{id}/surface.geojson`,
 em [docs/API.md](docs/API.md).
 
 ```text
-src/ilhas_calor/       pipeline, DEM, API, CLI e conectores (Alerta, REDEMET/NOAA, INMET, sensores, Open-Meteo)
+src/ilhas_calor/       pipeline, DEM, API, CLI e conectores (Alerta, REDEMET/NOAA, TAF, TEMP, INMET, sensores, Open-Meteo)
 web/src/               frontend Vite + TypeScript + MapLibre (main, map, api, format, types)
-data/reference/        limites, bairros, DEM 250 m e cadastros de estações (versionados)
+data/reference/        limites, bairros, DEM 250 m, cadastro de estações/aeródromos e sondagem (versionados)
 data/raw, processed/   caches e artefatos gerados (não versionados)
 docs/                  arquitetura, metodologia, operação, API, fontes e capturas
-tests/                 35 testes pytest
+tests/                 46 testes pytest
 ```
 
 ## Qualidade e testes
 
 ```bash
-uv run pytest -q                       # 35 testes
+uv run pytest -q                       # 46 testes
 uv run ruff check src tests
 cd web && npm run typecheck && npm run build
 ```
 
 Cobertura: parser do Alerta Rio e cache offline; IDW e LOO com/sem lapse; DEM e amostragem;
-METAR/SPECI (REDEMET, NOAA, fallback, TTL, segurança da chave); INMET (catálogo, token, cache);
+METAR/SPECI enriquecido (REDEMET, NOAA, fallback, TTL, segurança da chave); TAF/avisos/status e
+categoria; decodificação TEMP real e sintética (inversão, níveis significativos); cache/TTL da
+sondagem; modo `sounding` com janela de 12 h e fallback; INMET (catálogo, token, cache);
 sensores próprios e demonstração; pipeline completo (lapse, anomalia, borda, troca atômica,
 recuperação de falha); API (503/404, artefatos, health). A interface foi verificada em
-navegador headless em desktop e mobile (modos absoluto/anomalia, popups, linha do tempo,
-diálogo, rolagem do painel).
+navegador headless em desktop e mobile (modos absoluto/anomalia, popups com TAF, linha do
+tempo, diálogo com TAF/sondagem, rolagem do painel).
 
 ## Limitações
 
 - É temperatura do ar estimada, não temperatura de superfície por satélite.
 - O lapse de 6,5 °C/km é uma aproximação: não modela inversões, brisa, sombra ou uso do solo e
   pode superestimar o resfriamento em topos acima de ~900 m.
-- METAR tem resolução de 1 °C e sítio aeroportuário; o LOO com 10–14 pontos é indicativo.
+- METAR tem resolução de 1 °C e sítio aeroportuário; umidade calculada de T/Td é estimada; o LOO
+  com 10–14 pontos é indicativo.
+- TAF é previsão de aeródromo (graus inteiros), não medição; TAF e sondagem só existem quando a
+  REDEMET responde.
+- A sondagem TEMP é do Galeão, 2×/dia (00Z/12Z); o modo `sounding` é experimental e restrito a
+  12 h após o lançamento.
 - Sensores de demonstração são sintéticos e não servem para conclusões científicas.
 - A cobertura é menor nas bordas Oeste/Sul (até ~17 km de uma estação na última coleta).
 

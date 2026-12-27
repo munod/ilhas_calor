@@ -69,8 +69,9 @@ Todas podem ficar em `.env` (não versionado) ou no ambiente do processo.
 | `INMET_TOKEN` | vazio | Token das observações horárias do INMET. Sem ele, as 6 estações catalogadas (4 no município + 2 de borda) ficam de fora. |
 | `ILHAS_DEMO_SENSORS` | `true` | Inclui sensores sintéticos para completar 12 pontos no município. Use `false` em produção com rede real suficiente. |
 | `ILHAS_LAPSE_RATE_C_PER_KM` | `6.5` | Γ da correção altimétrica. `0` desativa a correção. |
-| `ILHAS_LAPSE_MODE` | `fixed` | `fixed` (Γ acima) ou `regression` (Γ empírico por snapshot, com salvaguardas). |
-| `ILHAS_CACHE_TTL_MINUTES` | `15` | TTL do cache bruto de METAR/REDEMET/NOAA. |
+| `ILHAS_LAPSE_MODE` | `fixed` | `fixed` (Γ acima), `regression` (Γ empírico por snapshot, com salvaguardas) ou `sounding` (experimental: Γ da sondagem TEMP do Galeão por até 12 h após o lançamento; fallback fixo). |
+| `ILHAS_CACHE_TTL_MINUTES` | `15` | TTL do cache bruto de METAR/REDEMET/NOAA e de Status/TAF (`/aerodromos/status`). |
+| `ILHAS_SOUNDING_CACHE_MINUTES` | `360` | TTL do cache da sondagem TEMP do Galeão (00Z/12Z; 6 h por padrão). |
 | `ILHAS_REFRESH_MINUTES` | `20` | Intervalo do refresh automático no servidor. `0` desativa. Valores positivos têm piso efetivo de 60 s. |
 | `ILHAS_METAR_HOURS` | `18` | Janela de horas pedida às fontes de METAR. |
 | `ILHAS_METAR_NOAA_ENABLED` | `true` | Permite o fallback NOAA sem chave. `false` restringe METAR à REDEMET. |
@@ -94,10 +95,11 @@ uv run ilhas build [opções]
     --grid METROS                 espaçamento da grade (50–2000; padrão 250)
     --power P                     expoente do IDW (0,5–6; padrão 2)
     --no-open-meteo               não consulta a referência Open-Meteo
-    --no-cache                    ignora o TTL de 15 min e força coleta de METAR
+    --no-cache                    ignora os TTLs (METAR/Status 15 min; sondagem 6 h) e força coleta
     --lapse-rate Γ                Γ em °C/km (0–12)
     --no-lapse                    equivale a Γ = 0
-    --lapse-mode fixed|regression
+    --lapse-mode fixed|regression|sounding
+                                  sounding = experimental (Γ da sondagem do Galeão por até 12 h)
 
 uv run ilhas serve [--host 0.0.0.0] [--port 8765] [--reload]
     Sobe a API, serve web/dist e agenda o refresh automático (se ILHAS_REFRESH_MINUTES > 0).
@@ -116,11 +118,14 @@ O build é seguro para rodar com o servidor no ar (lock + troca atômica). O fro
 novo `generated_at` na próxima verificação (até 5 min) ou ao voltar para a aba. No modo
 automático, não é necessário rodar o comando: o servidor reconstrói a cada 20 min.
 
-### Forçar coleta nova de METAR
+### Forçar coleta nova de METAR, TAF e sondagem
 
 ```bash
 uv run ilhas build --no-cache
 ```
+
+Ignora os TTLs de METAR/Status (15 min) e da sondagem TEMP (6 h). Útil após trocar a chave
+REDEMET ou para testar o modo `--lapse-mode sounding` com uma sondagem recém-lançada.
 
 ### Rodar sem internet
 
@@ -232,8 +237,12 @@ adicione autenticação no proxy (o app não tem login).
 | Tela “O mapa ainda não foi gerado” (API 503) | `data/processed/manifest.json` ausente ou troca em andamento. | `uv run ilhas build`; se persistir, verifique permissões de `data/`. |
 | Frontend pede rebuild por “schema 1” | Build antigo anterior ao modo anomalia/lapse. | `uv run ilhas build` e recarregue. |
 | `Erro: Endereço já em uso` | Outra instância na porta 8765. | `ss -ltnp \| grep 8765`; pare o processo ou use `--port`. |
-| REDEMET `sem_chave` ou HTTP 401/403 | `REDEMET_API_KEY` ausente, inválida ou sem permissão. | Confira `.env`, reinicie o serviço e rode `build --no-cache`; o fallback NOAA continua funcionando. |
+| REDEMET `sem_chave` ou HTTP 401/403 | `REDEMET_API_KEY` ausente, inválida ou sem permissão. | Confira `.env`, reinicie o serviço e rode `build --no-cache`; o fallback NOAA continua funcionando com METAR, mas TAF/avisos e sondagem ficam ausentes. |
 | REDEMET `online` mas NOAA `nao_usado` | Comportamento esperado quando a REDEMET é usada. | Nenhuma. |
+| `redemet_taf`/`redemet_temp` `sem_chave` ou `indisponivel` | Chave REDEMET ausente/inválida ou API fora do ar. | O mapa continua com METAR (REDEMET/NOAA) e Alerta Rio; TAF e sondagem ficam ocultos. Verifique `.env` e `build.sources_status`. |
+| Sondagem do Galeão não aparece no diálogo | `context.sounding` é `null` (sem chave/cache ou nenhuma sondagem completa ≤ agora). | Rode `build --no-cache` com chave válida; sondagens 00Z/12Z ficam completas ~15 min após o horário. |
+| `--lapse-mode sounding` não altera Γ | Fora da janela de 12 h da sondagem, Γ fora de 3–9,5 °C/km ou sondagem ausente. | Comportamento esperado (fallback fixo); confira `snapshots[].lapse_source` e `context.sounding` no manifesto. |
+| `Linha de método`/LOO mudam entre builds | Γ por snapshot pode variar em `regression`/`sounding`. | Use `fixed` para um Γ constante; os campos `lapse_rate_c_per_km` e `lapse_source` registram o usado. |
 | INMET `sem_token` / 0 estações | `INMET_TOKEN` vazio ou inválido. | Preencha o token e reinicie; sem ele o mapa usa Alerta + METAR. |
 | `Sem observações` no build | Todas as fontes falharam e não há cache. | Verifique rede/credenciais; teste `curl` nos endpoints; rode com `--offline` se houver cache. |
 | `DEM de referência ausente` | `data/reference/rio_dem_250m.npz` foi removido. | `uv run ilhas dem` (ou `--no-lapse` temporariamente). |
@@ -261,6 +270,8 @@ adicione autenticação no proxy (o app não tem login).
 4. Reiniciar o serviço (`systemctl restart ilhas-calor` ou reiniciar `ilhas serve`).
 5. Conferir `GET /api/health`, `/api/manifest` (`schema_version: 2`, `latest_snapshot_id`) e a
    página no navegador (modo absoluto e anomalia).
-6. Conferir `context.metar_provider`, `sources_status`, avisos e se há demonstração ativa.
+6. Conferir `context.metar_provider`, `context.aerodrome_bulletins`, `context.sounding`,
+   `sources_status`, avisos e se há demonstração ativa. Em `sources_status`, `redemet_taf` e
+   `redemet_temp` devem estar `online`/`cache` quando a chave REDEMET está configurada.
 7. Confirmar que `.env` não foi adicionado ao Git (`git status`) e que a chave não aparece em
-   `data/processed/`.
+   `data/processed/` (incluindo `redemet/status` e `redemet/temp` não contêm a chave).

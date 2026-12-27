@@ -105,6 +105,77 @@ totalizando 12 pontos.
 
 ---
 
+## Atualização v3 — catálogo completo da API REDEMET (27/12/2026)
+
+Além do METAR já usado, a central de ajuda da REDEMET lista 16 produtos. Todos exigem
+`api_key` (cadastro em `api-redemet.decea.mil.br/cadastro-api/`), têm “Limite de uso: Sim”
+sem número público divulgado e permitem aproximadamente 8.760 registros por requisição.
+A documentação foi revisada e os produtos úteis foram testados ao vivo com a chave do
+projeto, sem registrar o segredo.
+
+### Produtos e decisão
+
+| Produto | Endpoint | Retorno | Decisão |
+| --- | --- | --- | --- |
+| Mensagem METAR | `/mensagens/metar/{ICAOS}` | METAR/SPECI brutos | **Integrado.** Parser ampliado para Td, QNH, vento, visibilidade e tempo significativo. |
+| Aeródromos Status | `/aerodromos/status/localidades/{ICAOS}` | Linhas `[ICAO, nome, lat, lon, cor, texto]`; texto = METAR + TAF + avisos | **Integrado.** Uma chamada cobre os 5 aeródromos: TAF (TX/TN), categoria operacional, avisos e coordenadas oficiais. |
+| Mensagem TAF | `/mensagens/taf/{ICAOS}` | TAFs com validade e grupos TX/TN | **Integrado via Status** (mesma informação, sem chamada extra). Endpoint direto serve de alternativa/documentação. |
+| Mensagem TEMP | `/mensagens/temp?estacao=83746` | Partes TTAA/TTBB/TTCC/TTDD de 00Z e 12Z | **Integrado.** Sondagem do Galeão decodificada para gradiente, inversão e perfil vertical; modo `sounding` experimental. |
+| Mensagem Meteograma | `/mensagens/meteograma/{localidade}` | Séries horárias decodificadas (até 96 h passadas): `tt`, `ur`, `po`, `qnh`, vento, chuva/trovoada, etc. | **Fase 3.** Útil para sparklines/séries de 96 h; custo de 5 chamadas por ciclo. O METAR bruto já cobre o essencial. |
+| Produtos AMDAR | `/produtos/amdar` | Observações de aeronaves (lat/lon, altitude, temperatura, vento, fase de voo) | **Indisponível:** retornou HTTP 404 (HTML) com a chave válida em três variações de URL. Não usar sem confirmação da DECEA. |
+| Produtos RADAR | `/produtos/radar/{tipo}?area=pc` | Imagens PNG de eco (maxcappi, 10/7/5/3 km), radar Pico do Couto (`pc`), animação até 15 | **Fase 3 (opcional).** Overlay de chuva e flag de resfriamento por pancadas; não é medida de temperatura. |
+| Produtos SATÉLITE | `/produtos/satelite/{ir\|realcada\|vis}` | Imagens PNG da América do Sul (~1,3 MB), animação até 15 | **Não recomendado agora.** Não é temperatura de superfície; cobertura continental e nuvens limitam o uso urbano. |
+| Produtos STSC | `/produtos/stsc` | Polígonos de ocorrência de trovoada | Fora do foco de ilha de calor (tempo severo). |
+| Cartas SIGWX | — | Cartas significativas de tempo | Aviação; sem valor direto para calor urbano. |
+| Aviso de Aeródromo | `/mensagens/aviso/{ICAOS}` | Avisos de aeródromo | Já vem no texto de Status; não precisa de chamada separada. |
+| Mensagem GAMET | `/mensagens/gamet` | Avisos para aviação de baixa altitude | Baixo valor para calor urbano. |
+| Mensagem PILOT | `/mensagens/pilot` | Relatos de pilotos (estações sinóticas) | Baixo valor e densidade incerta. |
+| Mensagem SIGMET | `/mensagens/sigmet` | Avisos de fenômenos significativos | Tempo severo; fora do escopo. |
+| Aeródromos | `/aerodromos/` | Cadastro de aeródromos (coordenadas, altitude em metros, país) | Baixo valor; coordenadas dos 5 aeródromos foram conferidas via Status. |
+| Aeródromos Info | `/aerodromos/info?localidade=ICAO` | Condições atuais decodificadas (temperatura, UR, vento, teto, céu, condição, VFR) | Redundante com METAR + Status; exigiria 5 chamadas por ciclo. |
+
+### Resultados dos testes ao vivo (27/12/2026)
+
+- **Status (`SBGL,SBRJ,SBJR,SBSC,SBAF`):** HTTP 200, 5 linhas. Todas com categoria `g`. O texto
+  de cada linha trouxe METAR, TAF completo e “Não há aviso para a localidade…”. TAFs observados:
+  SBGL `TX36/2718Z`/`TN26/2807Z`, SBJR `TX40/2718Z`/`TN29/2724Z`, SBRJ `TX34/2718Z`/`TN26/2805Z`,
+  SBAF `TX32/2718Z`/`TN26/2805Z`, SBSC `TX30/2718Z`/`TN27/2806Z`. Coordenadas oficiais retornadas
+  foram incorporadas a `data/reference/redemet_aerodromos.json` (ex.: SBGL `-22.8089, -43.2436`).
+- **Aeródromos Info (SBGL):** HTTP 200, campos em minúsculas (`localidade`, `temperatura`,
+  `ur`, `vento`, `operacao_aerodromo`), diferentes da documentação em maiúsculas. Decisão:
+  não usar; parsers devem ser defensivos quanto a nomes de campos.
+- **Meteograma (SBGL):** HTTP 200, arrays decodificados com `validade_inicial` em UTC
+  (`27/12 20:00`), `tt`, `ur`, `po`, `qnh`, `vnt_dir`, `vnt_vel`, flags de chuva/trovoada,
+  entre outros. `horas` controla as horas passadas (até 96).
+- **TAF direto:** HTTP 200, 20 mensagens no dia para os 5 aeródromos; formato confirmado.
+- **TEMP (83746):** HTTP 200, 8 partes (A–D) em 00Z e 12Z no mesmo dia. A sondagem 12Z
+  (09:00 local) foi decodificada: superfície 1009 hPa e 33,8 °C; 1000 hPa 88 m e 33,2 °C;
+  925 hPa 787 m e 29,8 °C; 850 hPa 1537 m e 24,6 °C; 700 hPa 3201 m e 12,4 °C. Regressão
+  superfície–850 hPa: **Γ = 5,58 °C/km** (R² = 0,968), sem inversão nos primeiros 600 m.
+- **AMDAR:** HTTP 404 em `/produtos/amdar`, `/produtos/amdar/` e com `data_ini` + `data`.
+- **Limites:** “Limite de uso: Sim” sem valor numérico. Estratégia: METAR/Status com TTL de
+  15 min, sondagem com TTL de 6 h, no máximo 2–3 chamadas REDEMET por ciclo de 20 min.
+
+### Decisões de implementação
+
+- **TAF e avisos** vêm de `/aerodromos/status/localidades/...` (1 chamada), não de
+  `/mensagens/taf`; são exibidos como **previsão** (máx./mín. previstas TX/TN), nunca como
+  observação. Sem chave REDEMET, não há TAF (o fallback NOAA fornece apenas METAR).
+- **Parser TAF:** resolve `TX`/`TN` com dias/horas UTC relativos à validade, inclusive hora `24`
+  (ex.: `TN29/2724Z` → 28/12 00Z). Escolhe a máxima mais alta e a mínima mais baixa dentro da
+  validade vigente.
+- **Enriquecimento METAR:** ponto de orvalho, QNH, vento (nós → km/h), visibilidade e tempo
+  significativo; umidade relativa calculada por Magnus-Tetens a partir de T/Td é rotulada como
+  estimada por ter insumos inteiros.
+- **Sondagem TEMP:** TTAA (níveis obrigatórios e superfície) + TTBB (níveis significativos) são
+  decodificados conforme FM 35/WMO (sinal pelo dígito de décimos ímpar, depressão do ponto de
+  orvalho, tabela de altura geopotencial); alturas dos níveis significativos são interpoladas em
+  ln(pressão). Γ é a regressão T × z entre a superfície e 850 hPa; inversão é procurada nos
+  primeiros 600 m acima da estação. O modo `--lapse-mode sounding` usa esse Γ somente entre o
+  lançamento e 12 h depois, com Γ entre 3 e 9,5 °C/km; caso contrário, mantém o Γ fixo.
+- **Meteograma, radar, satélite, AMDAR e produtos de aviação** ficam registrados como Fase 3 /
+  pesquisa futura; nada disso é dependência do build atual.
+
 ## 1. Alerta Rio / Geo-Rio
 
 ### 1.1 Página pública de estações
