@@ -407,7 +407,7 @@ uv run ilhas dem          # opcional: regenera o DEM de referência a partir dos
 uv run ilhas cobertura    # opcional: regenera cobertura/NDVI (Uso do Solo 2019 + WorldCover + Sentinel-2)
 uv run ilhas build        # coleta + processamento + manifesto
 uv run ilhas lst          # opcional: validação espacial com LST do Landsat 8/9
-uv run pytest -q          # 69 testes
+uv run pytest -q          # 76 testes
 ```
 
 - Cadastros, geometrias, DEM, cobertura/NDVI e LST de referência em `data/reference/` são

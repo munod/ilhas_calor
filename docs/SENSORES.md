@@ -8,9 +8,9 @@ dados entram no mapa e o que **não** existe hoje em termos de ingestão pela re
 
 | Pergunta | Resposta |
 | --- | --- |
-| Como enviar leituras? | Gravando um arquivo CSV em **`data/sensors.csv`** (ou no equivalente dentro de `ILHAS_DATA_DIR`). |
-| Existe endpoint HTTP para receber dados de sensores? | **Não.** A API do projeto é somente leitura (`GET`); não há `POST`/`PUT`/`PATCH` para sensores. Ver seção 8. |
-| Quando o CSV é lido? | A cada build: manual (`uv run ilhas build`) ou no refresh automático do servidor (padrão a cada 20 min). Não é necessário reiniciar o servidor para o CSV ser relido. |
+| Como enviar leituras? | Por **`POST /api/sensors/observations`** (autenticado; ver seções 8 e 9) **ou** gravando um arquivo CSV em **`data/sensors.csv`** (ou no equivalente dentro de `ILHAS_DATA_DIR`). As duas formas compartilham o mesmo arquivo. |
+| Existe endpoint HTTP para receber dados de sensores? | **Sim:** `POST /api/sensors/observations`, com token por sensor (`ILHAS_SENSOR_TOKEN` ou `ILHAS_SENSOR_TOKENS`), limite de taxa e gravação atômica em `data/sensors.csv`. A proposta da versão anterior foi implementada. |
+| Quando as leituras entram no mapa? | A cada build: manual (`uv run ilhas build`) ou no refresh automático (padrão a cada 20 min). O CSV e as leituras recebidas pela API são relidos a cada build; não é preciso reiniciar o servidor. |
 | Precisa de credencial? | Não. O arquivo é local. `INMET_TOKEN` e `REDEMET_API_KEY` são de fontes externas e não têm relação com sensores próprios. |
 | Quem é tratado como “real”? | Todo sensor válido do CSV tem `is_demo=false`, `source="sensor"`, entra no IDW e no LOO como estação real. |
 | Posso usar só sensores próprios? | Sim, desde que haja ao menos **3 sensores reais no município** com leitura em um horário (mínimo para gerar a superfície). |
@@ -18,14 +18,16 @@ dados entram no mapa e o que **não** existe hoje em termos de ingestão pela re
 Fluxo atual:
 
 ```text
-sensor (campo) → operador consolida leituras → data/sensors.csv
+sensor (campo) ──HTTP POST──► /api/sensors/observations ─┐
+                                                         ├─► data/sensors.csv (lock)
+operador/planilha ────────────► data/sensors.csv ────────┘
       → `ilhas build` (ou refresh de 20 min) → validação/QC → grade IDW + LOO
       → data/processed/ (manifesto, GeoJSONs) → API GET → mapa
 ```
 
 As fontes externas (Alerta Rio, REDEMET, NOAA, INMET, Open-Meteo) são **coletadas pelo
 projeto** (o servidor faz requisições de saída); nenhuma delas envia dados para um endpoint
-nosso. O mesmo vale para sensores próprios: hoje não há canal de entrada HTTP.
+nosso. A única entrada HTTP do projeto é o endpoint autenticado de sensores próprios.
 
 ## 2. Formato do CSV
 
@@ -185,41 +187,185 @@ não entram no LOO nem no ajuste da covariável.
   --no-demo-sensors`.
 - Os sensores do CSV são sempre reais; nunca são confundidos com demo.
 
-## 8. Existe endpoint para receber dados de sensores?
+## 8. Ingestão HTTP de sensores
 
-**Não.** Verificado no código em 28/12/2026:
+### 8.1 Endpoint e autenticação
 
-- `src/ilhas_calor/api.py` registra apenas rotas `GET` (`/api/health`, `/api/manifest`,
-  `/api/snapshots/{id}/{artifact}`, `/api/bairros.geojson`, `/api/municipio.geojson`,
-  `/docs` e `/openapi.json`) e monta o frontend estático. Não há `POST`, `PUT` nem `PATCH`.
-- O CORS está limitado a `allow_methods=["GET"]`; não há autenticação de escrita.
-- O único caminho de entrada de sensores próprios é o arquivo `data/sensors.csv`, lido pelo
-  pipeline a cada build. O servidor não recebe upload de CSV.
-- As APIs externas (INMET, REDEMET, Alerta Rio, Open-Meteo) são fontes **coletadas** pelo
-  pipeline; nenhuma envia dados para o projeto.
+```http
+POST /api/sensors/observations
+Content-Type: application/json
+X-Sensor-Token: <token>
+```
 
-Portanto, um sensor que tente enviar leituras por HTTP hoje não encontrará rota de ingestão.
-Se no futuro for desejado um endpoint de recebimento, será preciso implementar (proposta, ainda
-**não implementada**):
+Também é aceito `Authorization: Bearer <token>` no lugar de `X-Sensor-Token`. O token é
+comparado em tempo constante (`hmac.compare_digest`) e nunca aparece em logs, respostas ou no
+histórico. A API retorna JSON; o endpoint aparece no `/docs` (OpenAPI).
 
-1. `POST /api/sensors/observations` (ou similar) com autenticação por token por sensor,
-   payload JSON com `station_id`, `observed_at`, `temperature_c`, `humidity_pct`, `latitude`,
-   `longitude`.
-2. Validação e idempotência (mesma estação/instante) e armazenamento persistente (por exemplo,
-   `data/sensors.csv` com lock ou SQLite).
-3. Limite de taxa, tratamento de erros, logs sem segredos e testes de contrato.
+Configuração no `.env` do servidor (depois reinicie o `serve`):
 
-Até lá, a integração recomendada é gerar/atualizar `data/sensors.csv` por um script ou
-coletor local e deixar o build/refresh publicar os dados.
+- `ILHAS_SENSOR_TOKEN`: token **compartilhado** por todos os sensores; recomendado para testes
+  com um ESP32. Gere um valor forte, por exemplo:
+  `python3 -c "import secrets; print(secrets.token_urlsafe(24))"`.
+- `ILHAS_SENSOR_TOKENS`: opcional, tokens **por estação** no formato
+  `esp32-01:token1,esp32-02:token2`. Se ambos estiverem definidos, o token da estação ou o
+  compartilhado são aceitos.
+- `ILHAS_SENSOR_RATE_LIMIT`: máximo de leituras por minuto por token+estação (padrão `120`;
+  `0` desativa o limite). Excedeu → `429` com `Retry-After`.
+- Sem nenhum token configurado, o endpoint fica **desativado** (`503`).
 
-## 9. Arquivos relacionados
+O CORS continua permitindo apenas `GET` (o navegador não precisa postar; o ESP32/script não é
+afetado por CORS).
+
+### 8.2 Corpo da requisição
+
+Uma leitura por requisição (objeto JSON; campos extras são rejeitados):
+
+```bash
+# $ILHAS_SENSOR_TOKEN é o token configurado no servidor (nunca cole o valor em logs)
+curl -sS -X POST http://127.0.0.1:8765/api/sensors/observations \
+  -H "Content-Type: application/json" \
+  -H "X-Sensor-Token: $ILHAS_SENSOR_TOKEN" \
+  -d '{
+    "station_id": "esp32-01",
+    "name": "ESP32 fake (teste USB)",
+    "latitude": -22.9068,
+    "longitude": -43.1729,
+    "observed_at": "2026-12-28T23:05:54Z",
+    "temperature_c": 31.0,
+    "humidity_pct": 62.0
+  }'
+```
+
+| Campo | Obrigatório | Regra |
+| --- | --- | --- |
+| `station_id` | Sim | 1–64 caracteres, padrão `^[A-Za-z0-9][A-Za-z0-9._-]*$`; vira `sensor:<station_id>` internamente. |
+| `name` | Não | Até 120 caracteres; se ausente/vazio, usa o `station_id`. |
+| `latitude` | Sim | `-90` a `90` (WGS84). |
+| `longitude` | Sim | `-180` a `180` (WGS84). |
+| `observed_at` | Sim | ISO 8601; com offset (`Z`, `-03:00`) ou sem offset (interpretado como `America/Sao_Paulo`). Não pode estar mais de **10 min no futuro**. |
+| `temperature_c` | Sim | `-10` a `55` °C. |
+| `humidity_pct` | Não | `0` a `100`; `null`/ausente é aceito. |
+
+As mesmas regras de QC do CSV valem para o endpoint (ver seções 3 e 4): a leitura entra no mapa
+no build seguinte, pelo horário de referência mais próximo dentro de ±8 min, como estação real
+do município (`is_demo=false`), e conta para a meta de 12 e para o LOO. **Registre leituras perto
+da hora cheia ou dos retratos do Alerta Rio** (ver seção 4).
+
+### 8.3 Respostas e erros
+
+| HTTP | Corpo / situação |
+| --- | --- |
+| `201 Created` | `{"status":"created","station_id":"esp32-01","observed_at":"2026-12-28T23:05:54Z","temperature_c":31.0,"humidity_pct":62.0,"duplicate":false}` — linha acrescentada. |
+| `201 Created` (atualização) | `"status":"updated"` — mesma estação/instante com valores diferentes; a nova linha é acrescentada e o último valor vence na leitura. |
+| `200 OK` | `"status":"duplicate"`, `"duplicate":true` — payload idêntico já existia; nada é escrito novamente (idempotente). |
+| `401 Unauthorized` | Token ausente, formato inválido ou token errado/não autorizado para a estação. |
+| `409 Conflict` | `data/sensors.csv` existente tem cabeçalho inválido (faltam colunas obrigatórias); corrija o arquivo. |
+| `422 Unprocessable Entity` | JSON inválido/campo fora das regras, inclusive `observed_at` no futuro. |
+| `429 Too Many Requests` | Limite por minuto excedido; veja `Retry-After` (segundos). |
+| `503 Service Unavailable` | Nenhum token configurado no servidor (ingestão desativada). |
+
+### 8.4 Armazenamento, concorrência e segurança
+
+- A leitura aceita é acrescentada a **`data/sensors.csv`** (o mesmo arquivo da importação
+  manual), com `observed_at` normalizado para UTC (`Z`), coordenadas com até 6 casas e
+  temperatura/umidade com até 6 casas (limpas de zeros à direita). O CSV é criado com cabeçalho
+  se não existir.
+- A escrita usa lock exclusivo (`fcntl.flock` em `data/.sensors.lock`); o pipeline lê o CSV sob
+  lock compartilhado, evitando linha truncada durante um build. Duplicatas idênticas não são
+  escritas.
+- **Segurança:** `ILHAS_SENSOR_TOKEN`/tokens por estação são incluídos na redaction de logs,
+  histórico de builds e `/api/health`; não são impressos. Em produção, use HTTPS (proxy reverso)
+  e tokens longos e únicos por sensor; o firmware de teste fala HTTP simples na rede local.
+- `GET /api/health` expõe `sensor_ingest` (`enabled`, `auth`: `shared`/`per_station`/
+  `shared+per_station`/`disabled`, `stations_configured`, `rate_limit_per_minute`,
+  `max_future_minutes`) sem expor tokens.
+- O endpoint recebe uma leitura por requisição; lotes não são suportados. Não há `GET` de
+  leituras de sensores nem `DELETE`; a leitura continua pelo CSV e pelo mapa.
+
+## 9. Firmware ESP32 (sensor fake) e teste pela USB
+
+Este ambiente tinha um **ESP32 clássico** (`ESP32-D0WDQ6`, revisão v1.0, 4 MB, ponte USB
+CP210x em `/dev/ttyUSB0`). O firmware em [`firmware/esp32_sensor/`](../firmware/esp32_sensor/)
+foi compilado e gravado nele para testar o endpoint. As leituras são **fictícias**.
+
+### 9.1 O que o firmware faz
+
+- Gera temperatura (≈24–38 °C) e umidade (≈35–95%) com onda lenta + ruído aleatório do ESP32.
+- **Sempre** imprime no serial USB (115200 bps) uma linha:
+  ```text
+  ILHAS_SENSOR {"station_id":"esp32-01","temperature_c":31.0,"humidity_pct":71.0,"seq":1,"uptime_s":2}
+  ```
+- Se `WIFI_SSID` estiver preenchido em `src/secrets.h`, conecta ao Wi-Fi 2,4 GHz, sincroniza o
+  relógio por NTP e faz `POST` direto para `API_URL` com `X-Sensor-Token` (JSON completo, com
+  `observed_at` UTC). Se o Wi-Fi não conectar, continua emitindo pelo serial.
+- Pisca o LED da placa (GPIO 2) a cada leitura.
+
+### 9.2 Modo testado: USB serial + ponte no PC
+
+Sem credenciais de Wi-Fi, o PC faz o POST. A ponte é
+[`tools/serial_sensor_bridge.py`](../tools/serial_sensor_bridge.py) (dependência de
+desenvolvimento `pyserial`):
+
+```bash
+# 1) compile e grave o firmware (PlatformIO via uvx; leva alguns minutos na primeira vez)
+uvx --from platformio pio run -d firmware/esp32_sensor -t upload --upload-port /dev/ttyUSB0
+
+# 2) leia N leituras do ESP32 e envie para a API local
+uv run python tools/serial_sensor_bridge.py --count 1 --timeout 30
+
+# contínuo (Ctrl+C para parar):
+uv run python tools/serial_sensor_bridge.py
+```
+
+- O `secrets.h` local (não versionado) foi criado a partir de `src/secrets.example.h` com o
+  mesmo token do `.env` (`ILHAS_SENSOR_TOKEN`), `STATION_ID=esp32-01`, coordenadas no Centro do
+  Rio e `SEND_INTERVAL_SECONDS=10`. O exemplo versionado usa 30 s.
+- A ponte lê as linhas `ILHAS_SENSOR {...}`, acrescenta `observed_at` (UTC do host), `name`,
+  `latitude` e `longitude` (flags `--name`, `--lat`, `--lon`; padrão Centro do Rio), e envia com
+  `X-Sensor-Token`. O token é lido de `--token`, `ILHAS_SENSOR_TOKEN` ou `.env` e **não** é
+  impresso. `--dry-run` mostra o payload sem enviar.
+- Teste realizado em 28/12/2026: `POST 201 created` para `esp32-01`; a leitura apareceu em
+  `data/sensors.csv`, no log (`Leitura de sensor recebida...`) e no snapshot de 20:00 como
+  `source="sensor"` (“Sensor próprio”).
+
+### 9.3 Modo Wi-Fi direto (sem ponte)
+
+Edite `firmware/esp32_sensor/src/secrets.h`:
+
+```c
+#define WIFI_SSID "SUA_REDE_2G4"
+#define WIFI_PASSWORD "SUA_SENHA"
+#define API_URL "http://192.168.12.75:8765/api/sensors/observations"  // IP do servidor na LAN
+#define SENSOR_TOKEN "o-mesmo-token-do-.env"
+```
+
+Regrave com o comando do item 9.2. O ESP32 precisa alcançar o IP do servidor na porta 8765
+(libere o firewall se necessário) e a rede precisa ser 2,4 GHz. O relógio vem de NTP
+(`pool.ntp.br`/`time.google.com`); sem NTP o firmware não envia POST e continua no serial.
+
+### 9.4 Aviso importante sobre o sensor fake
+
+O endpoint não tem como distinguir uma leitura fictícia de uma real: o ESP32 entra como
+**sensor próprio real** (`is_demo=false`), no IDW e no LOO, e pode alterar o mapa e as métricas.
+Use apenas para testar o endpoint e, ao terminar:
+
+- pare a ponte/firmware (ou deixe o ESP32 desconectado) e remova a(s) linha(s) do `esp32-01` de
+  `data/sensors.csv`; ou
+- remova `data/sensors.csv` se ele só contém dados de teste;
+- rode `uv run ilhas build` para republicar o mapa sem as leituras fictícias.
+
+Os sensores de demonstração internos (`source="demo"`) são diferentes: continuam marcados como
+sintéticos e não se confundem com sensores próprios.
+
+## 10. Arquivos relacionados
 
 - [`src/ilhas_calor/sources/sensors.py`](../src/ilhas_calor/sources/sensors.py) — parser e
   validação do CSV.
-- [`src/ilhas_calor/sources/demo_sensors.py`](../src/ilhas_calor/sources/demo_sensors.py) —
-  sensores sintéticos.
-- [`src/ilhas_calor/pipeline.py`](../src/ilhas_calor/pipeline.py) — casamento temporal (±8 min),
-  preenchimento de demonstração e geração dos snapshots.
+- [`src/ilhas_calor/sensors_store.py`](../src/ilhas_calor/sensors_store.py) — escrita atômica,
+  lock e idempotência do CSV; limitador de taxa.
+- [`src/ilhas_calor/api.py`](../src/ilhas_calor/api.py) — rota `POST /api/sensors/observations`.
+- [`firmware/esp32_sensor/`](../firmware/esp32_sensor/) — firmware PlatformIO do sensor fake.
+- [`tools/serial_sensor_bridge.py`](../tools/serial_sensor_bridge.py) — ponte USB serial → API.
 - [`docs/METODOLOGIA.md`](METODOLOGIA.md) — rede observacional, QC, LOO e limitações.
 - [`docs/OPERACAO.md`](OPERACAO.md) — variáveis, rotinas e logs.
-- [`docs/API.md`](API.md) — contrato da API somente leitura.
+- [`docs/API.md`](API.md) — contrato da API, incluindo o endpoint de ingestão.

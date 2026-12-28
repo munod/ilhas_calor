@@ -74,6 +74,9 @@ Todas podem ficar em `.env` (não versionado) ou no ambiente do processo.
 | `ILHAS_CACHE_TTL_MINUTES` | `15` | TTL do cache bruto de METAR/REDEMET/NOAA e de Status/TAF (`/aerodromos/status`). |
 | `ILHAS_SOUNDING_CACHE_MINUTES` | `360` | TTL do cache da sondagem TEMP do Galeão (00Z/12Z; 6 h por padrão). |
 | `ILHAS_REFRESH_MINUTES` | `20` | Intervalo do refresh automático no servidor. `0` desativa. Valores positivos têm piso efetivo de 60 s. |
+| `ILHAS_SENSOR_TOKEN` | vazio | Token compartilhado para `POST /api/sensors/observations` (`X-Sensor-Token` ou `Authorization: Bearer`). Vazio e sem `ILHAS_SENSOR_TOKENS` = ingestão desativada (`503`). |
+| `ILHAS_SENSOR_TOKENS` | vazio | Tokens por estação: `esp32-01:token1,esp32-02:token2`. Pode coexistir com o compartilhado. |
+| `ILHAS_SENSOR_RATE_LIMIT` | `120` | Máximo de leituras por minuto por token+estação (`0` desativa). |
 | `ILHAS_LOG_LEVEL` | `INFO` | Nível dos logs: `DEBUG`, `INFO`, `WARNING`, `ERROR` ou `CRITICAL`. O flag `--debug` nos comandos força `DEBUG` (sem logar URLs/segredos). |
 | `ILHAS_LOG_FILE` | `logs/ilhas.log` | Arquivo de log relativo a `ILHAS_DATA_DIR`. Vazio, `-`, `none` ou `off` deixam só o console. |
 | `ILHAS_LOG_MAX_MB` | `10` | Tamanho máximo de cada arquivo antes da rotação por tamanho. |
@@ -181,6 +184,30 @@ uv run ilhas build            # publica o cartão context.lst_validation no mani
 `--offline` reutiliza `data/raw/lst`; `--start`/`--end` restringem a janela de busca. A cena e
 o snapshot do ar podem ser de datas diferentes: a comparação é de anomalia espacial. Detalhes e
 limitações em [VALIDACAO_LST.md](VALIDACAO_LST.md).
+
+### Ingestão de sensores e ESP32
+
+```bash
+# 1) configure o token no .env e reinicie o serve (ILHAS_SENSOR_TOKEN=...)
+# 2) compile/grave o firmware fake (ESP32 clássico, /dev/ttyUSB0)
+uvx --from platformio pio run -d firmware/esp32_sensor -t upload --upload-port /dev/ttyUSB0
+# 3) envie uma leitura pela ponte USB (lê o token do .env; não imprime o token)
+uv run python tools/serial_sensor_bridge.py --count 1 --timeout 30
+# 4) confira
+curl -s http://127.0.0.1:8765/api/health | python3 -m json.tool   # sensor_ingest.enabled=true
+tail -n 3 data/sensors.csv
+uv run ilhas build                                                # publica no mapa
+```
+
+O endpoint `POST /api/sensors/observations`, o firmware (USB e Wi-Fi direto), o aviso de que o
+sensor fake entra como real e a limpeza após o teste estão em [SENSORES.md](SENSORES.md#9-firmware-esp32-sensor-fake-e-teste-pela-usb).
+O token nunca aparece nos logs (redaction inclui tokens de sensor). Para testes manuais:
+
+```bash
+curl -sS -X POST http://127.0.0.1:8765/api/sensors/observations \
+  -H "Content-Type: application/json" -H "X-Sensor-Token: $ILHAS_SENSOR_TOKEN" \
+  -d '{"station_id":"teste-01","latitude":-22.9068,"longitude":-43.1729,"observed_at":"2026-12-28T23:05:54Z","temperature_c":31.0,"humidity_pct":62.0}'
+```
 
 ### Testar a covariável experimental
 

@@ -10,6 +10,30 @@ contrato da API (`schema_version` do manifesto) pode evoluir junto com o fronten
 
 ### Adicionado
 
+- **Ingestão HTTP de sensores próprios:** `POST /api/sensors/observations` recebe uma leitura
+  JSON (validação Pydantic: faixa de temperatura/umidade/coordenadas, `observed_at` ISO com
+  fuso ou `America/Sao_Paulo`, até +10 min no futuro, campos extras rejeitados), autentica por
+  token compartilhado (`ILHAS_SENSOR_TOKEN`) ou por estação (`ILHAS_SENSOR_TOKENS`), aplica
+  limite de taxa (`ILHAS_SENSOR_RATE_LIMIT`, padrão 120/min, `429` + `Retry-After`) e grava em
+  `data/sensors.csv` sob lock exclusivo (`data/.sensors.lock`) com idempotência (`201 created`/
+  `updated`, `200 duplicate`, `409` cabeçalho inválido, `503` desativado). O pipeline lê o CSV
+  sob lock compartilhado; tokens entram na redaction de logs/histórico/health e
+  `/api/health` ganhou `sensor_ingest`.
+- **Firmware ESP32 fake e ponte USB:** `firmware/esp32_sensor` (PlatformIO/Arduino, testado em
+  ESP32-D0WDQ6 com CP210x) gera temperatura/umidade fictícias e emite `ILHAS_SENSOR {json}` no
+  serial; opcionalmente envia por Wi-Fi direto (NTP + `X-Sensor-Token`). `tools/serial_sensor_bridge.py`
+  (pyserial, dependência de desenvolvimento) lê o serial e faz o POST, sem imprimir o token.
+  Teste real: leitura do ESP32 aceita (`201 created`) e incluída no snapshot de 20:00 como
+  `source="sensor"`. `src/secrets.h`, `.pio/`, `data/.sensors.lock` e `data/sensors.csv` não são
+  versionados.
+- **Documentação de ingestão/firmware:** `docs/SENSORES.md` foi reescrito para documentar o
+  endpoint (contrato, respostas, segurança), o firmware, os modos USB/Wi-Fi, o aviso de que o
+  sensor fake entra como real e a limpeza após o teste; `docs/API.md`, `README.md`,
+  `ARQUITETURA.md`, `OPERACAO.md` e `.env.example` atualizados.
+- **Testes de ingestão:** suíte ampliada de 69 para 76 testes (desativado, token compartilhado,
+  tokens por estação, validação/fuso/futuro, idempotência/atualização, rate limit, cabeçalho
+  inválido e fluxo completo até o build com 3 sensores).
+
 - **Documentação de sensores próprios (`docs/SENSORES.md`):** formato do CSV (`data/sensors.csv`),
   colunas obrigatórias/opcionais, limites de validação, duplicatas, casamento temporal de
   ±8 min, horários de referência, cobertura mínima, papel no IDW/LOO, sensores de demonstração,

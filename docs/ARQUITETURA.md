@@ -80,7 +80,9 @@ Princípios:
 | `ilhas_calor/sources/redemet.py` | METAR/SPECI (REDEMET oficial com chave; fallback NOAA) com Td, QNH, vento, visibilidade e tempo; TAF/avisos/categoria via `/aerodromos/status/localidades/...`; parsing de TAF (TX/TN, validade) e cache com TTL. |
 | `ilhas_calor/sources/temp_sounding.py` | Sondagem TEMP do Galeão (83746) via REDEMET: decodificação TTAA/TTBB (FM 35), perfil vertical, Γ superfície–850 hPa e inversão nos primeiros 600 m; cache de 6 h. |
 | `ilhas_calor/sources/inmet.py` | Catálogo versionado e coleta autenticada (`TEM_INS`, UTC → local) das 6 estações (4 no município + 2 de borda). |
-| `ilhas_calor/sources/sensors.py` | Importação do CSV de sensores próprios (`data/sensors.csv`); validação, deduplicação e normalização de fuso. Não há endpoint HTTP de ingestão; ver `docs/SENSORES.md`. |
+| `ilhas_calor/sources/sensors.py` | Importação do CSV de sensores próprios (`data/sensors.csv`) sob lock compartilhado; validação, deduplicação e normalização de fuso. |
+| `ilhas_calor/sensors_store.py` | Ingestão de sensores: escrita atômica/idempotente no CSV sob lock exclusivo (`data/.sensors.lock`), verificação de cabeçalho e limitador de taxa em memória. |
+| `ilhas_calor/api.py` (POST de sensores) | `POST /api/sensors/observations`: valida o payload (Pydantic), token compartilhado ou por estação em tempo constante, limite de taxa, grava no CSV e registra log sem segredos. |
 | `ilhas_calor/sources/demo_sensors.py` | 7 sensores sintéticos com curva diurna determinística; usados apenas para demonstração. |
 | `ilhas_calor/sources/open_meteo.py` | Série horária do modelo para o Centro; referência absoluta, fora do IDW. |
 | `ilhas_calor/sources/stations.py` | Cadastros versionados das estações (Alerta, INMET, METAR) e rótulos de fonte. |
@@ -158,7 +160,7 @@ Blocos principais:
   UTC, superfície, Γ, R², inversão, níveis e perfil) ou `null`, `diagnostics` (disponível,
   `night_cooling` e nota) e `lst_validation` (resumo da validação com Landsat ou `null`).
 - `build`: modo, opções, TTL, `sources_status[]` (inclui `redemet_taf`, `redemet_temp`) e avisos.
-- `GET /api/health` (fora do manifesto): além de `generated_at`/`latest_snapshot_id`, expõe `refresh` (última tentativa/sucesso/duração/erro redigido/snapshot) e `log_file`.
+- `GET /api/health` (fora do manifesto): além de `generated_at`/`latest_snapshot_id`, expõe `refresh` (última tentativa/sucesso/duração/erro redigido/snapshot), `log_file` e `sensor_ingest` (habilitado, modo de auth, estações configuradas, limite).
 
 Campos de cada snapshot (os mais usados):
 
@@ -210,7 +212,8 @@ Campos de cada snapshot (os mais usados):
 | `data/raw/` | Caches brutos: HTML do Alerta, JSON do INMET, METAR (REDEMET/NOAA), Status/TAF (`redemet/status`), sondagem TEMP (`redemet/temp`), Open-Meteo, tiles SRTM, Uso do Solo/WorldCover/NDVI (`cobertura/`) e cenas LST (`lst/`). | Não |
 | `data/processed/` | Manifesto, GeoJSONs e `bairros.json` por snapshot, limites para o frontend. | Não |
 | `data/logs/` | `ilhas.log` (+ backups `.1`…`.5`) e `builds.jsonl` (histórico de builds ok/erro). | Não |
-| `data/sensors.csv` | Sensores próprios do operador. | Não |
+| `data/sensors.csv` | Sensores próprios do operador (importação manual e leituras recebidas por `POST /api/sensors/observations`). | Não |
+| `data/.sensors.lock` | Lock de arquivo entre a ingestão HTTP (exclusivo) e a leitura do pipeline (compartilhado). | Não |
 | `web/dist/` | Build de produção do frontend. | Não |
 | `.env` | Credenciais e ajustes locais. | Não (permissão 600) |
 
@@ -304,6 +307,7 @@ Decisões de interface:
 | Sondagem TEMP como diagnóstico e modo `sounding` experimental | Gradiente real da baixa troposfera e detecção de inversão sem custo alto (cache de 6 h). | Apenas Galeão, 2×/dia; Γ superfície–850 hPa pode diferir da camada urbana; janela de 12 h no modo sounding. |
 | Demonstração limitada a 12 pontos no município | Permite demonstrar a malha-alvo sem mascarar a ausência de sensores físicos. | Valores sintéticos não servem para análise; aparecem em avisos e popups. |
 | Sem banco de dados | O volume é pequeno (dezenas de GeoJSONs) e artefatos versionáveis por build simplificam deploy e cache. | Não há consulta histórica arbitrária; o histórico é o conjunto de snapshots gerados. |
+| Ingestão HTTP grava no mesmo CSV via lock | Mantém uma única fonte para sensores (CSV), permite envio por ESP32/script sem banco de dados e reaproveita o parser/QC existentes. | Leitura do CSV a cada POST para idempotência é O(n); limites de taxa em memória (por processo); um CSV histórico grande deixa o build lento. |
 | Logs em arquivo rotativo + JSONL, com redaction | Rastreabilidade local sem infraestrutura externa; o histórico de builds permite diagnosticar falhas e o `/api/health` expõe o último refresh. | Rotação por tamanho (10 MB × 5) sem compressão; logs de acesso do Uvicorn vão para o mesmo arquivo; arquivo não é servido pela API. |
 | Diagnóstico por bairro sem alterar o IDW | Explica o padrão espacial (cobertura, NDVI, altitude) sem comprometer a interpolação oficial; tabela e camadas são derivadas da grade de 250 m. | Correlações são descritivas; a cobertura municipal é de 2019 e o NDVI é uma mediana de 12 meses. |
 | Covariável experimental desligada por padrão | Com 10–13 estações, β é instável; o modo registra coeficientes/LOO e cai no modelo só com altitude quando o sinal é incoerente ou faltam estações. | Nos testes, NDVI piorou o LOO em todos os snapshots ativos e urbano foi rejeitado pelo sinal; não altera o mapa oficial. |

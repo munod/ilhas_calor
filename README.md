@@ -28,7 +28,7 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
 | [docs/OPERACAO.md](docs/OPERACAO.md) | Instalação, variáveis de ambiente, comandos, rotinas, systemd, proxy reverso e troubleshooting. |
 | [docs/API.md](docs/API.md) | Endpoints, exemplos com `curl`, contrato do manifesto/GeoJSON, erros e versionamento. |
 | [docs/FONTES.md](docs/FONTES.md) | Pesquisa de fontes, endpoints testados, formatos, licenças e achados (REDEMET, cobertura da terra, NDVI, MapBiomas bloqueado e LST). |
-| [docs/SENSORES.md](docs/SENSORES.md) | Sensores próprios: formato do CSV, validação/QC, casamento temporal (±8 min), boas práticas, demonstração e a ausência de endpoint de recebimento. |
+| [docs/SENSORES.md](docs/SENSORES.md) | Sensores próprios: CSV, validação/QC, casamento temporal (±8 min), endpoint `POST /api/sensors/observations`, firmware ESP32 fake e ponte USB. |
 | [docs/VALIDACAO_LST.md](docs/VALIDACAO_LST.md) | Validação espacial opcional com temperatura de superfície do Landsat 8/9: método, resultados e limitações. |
 | [CHANGELOG.md](CHANGELOG.md) | Histórico de versões no formato Keep a Changelog. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Fluxo de contribuição, padrões de código e commits, cuidados com dados e segredos. |
@@ -77,6 +77,10 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
   voltar para a aba.
 - **Operação local ou em rede:** API e frontend no mesmo processo (`ilhas serve`), sem banco de
   dados; artefatos estáticos com troca atômica e lock de build.
+- **Ingestão HTTP de sensores:** `POST /api/sensors/observations` com token compartilhado ou
+  por estação (`ILHAS_SENSOR_TOKEN`/`ILHAS_SENSOR_TOKENS`), limite de taxa, validação/QC,
+  idempotência e gravação atômica no mesmo `data/sensors.csv` lido pelo pipeline. Inclui
+  firmware ESP32 fake (`firmware/esp32_sensor`) e ponte USB (`tools/serial_sensor_bridge.py`).
 - **Logs e rastreabilidade:** console + arquivo rotativo `data/logs/ilhas.log` (UTC, nível,
   PID e logger; `ILHAS_LOG_LEVEL`, `--debug`, rotação 10 MB × 5), histórico de builds em
   `data/logs/builds.jsonl` (sucesso/erro, duração, fontes), `/api/health` com estado do último
@@ -224,10 +228,11 @@ opcional: `humidity_pct`. `observed_at` aceita ISO 8601 com ou sem offset (sem o
 Com 12 ou mais observações reais no município, rode `uv run ilhas build --no-demo-sensors`.
 Exemplo ilustrativo em [`data/sensors.example.csv`](data/sensors.example.csv).
 
-A documentação completa — colunas, limites, duplicatas, janela de ±8 min, papel no LOO, boas
-práticas de instalação e o motivo de **não existir endpoint HTTP para receber dados de
-sensores** (a API é somente leitura; a entrada é o CSV) — está em
-[docs/SENSORES.md](docs/SENSORES.md).
+Também é possível enviar leituras por **`POST /api/sensors/observations`** com token
+(`ILHAS_SENSOR_TOKEN` ou `ILHAS_SENSOR_TOKENS`); a leitura aceita é gravada no mesmo
+`data/sensors.csv` e entra no próximo build. O firmware de teste para ESP32 e a ponte USB estão
+em `firmware/esp32_sensor/` e `tools/serial_sensor_bridge.py` (ver
+[docs/SENSORES.md](docs/SENSORES.md) para contrato, respostas, segurança e firmware).
 
 ## Comandos principais
 
@@ -254,9 +259,9 @@ Lista completa de opções e rotinas em [docs/OPERACAO.md](docs/OPERACAO.md).
 Rotas: `/api/health` (inclui `refresh` e `log_file`), `/api/manifest`, `/api/snapshots/{id}/surface.geojson`,
 `/api/snapshots/{id}/surface-anomaly.geojson`, `/api/snapshots/{id}/stations.geojson`,
 `/api/snapshots/{id}/bairros.json`, `/api/bairros.geojson`, `/api/municipio.geojson`, `/docs`
-e `/openapi.json`. Todas as rotas são de leitura (`GET`); não há `POST` para enviar dados de
-sensores (ver [docs/SENSORES.md](docs/SENSORES.md#8-existe-endpoint-para-receber-dados-de-sensores)).
-Contrato completo em [docs/API.md](docs/API.md).
+e `/openapi.json`, além da rota de escrita `POST /api/sensors/observations` (autenticada por
+token; ver [docs/SENSORES.md](docs/SENSORES.md#8-ingestão-http-de-sensores)). As demais rotas
+são de leitura (`GET`). Contrato completo em [docs/API.md](docs/API.md).
 
 ```text
 src/ilhas_calor/       pipeline, DEM, cobertura/NDVI, diagnóstico, covariável, LST, API, CLI e conectores
@@ -264,15 +269,17 @@ web/src/               frontend Vite + TypeScript + MapLibre (main, map, api, ov
 data/reference/        limites, bairros, DEM, cobertura/NDVI 250 m, LST/validação, cadastros e sondagem (versionados)
 data/raw, processed/   caches e artefatos gerados (não versionados)
 data/logs/             ilhas.log (+ backups) e builds.jsonl (não versionados)
-docs/                  arquitetura, metodologia, operação, API, fontes, validação LST e capturas
-tests/                 69 testes pytest
+firmware/esp32_sensor/ firmware PlatformIO do sensor fake (secrets.h e .pio não versionados)
+tools/                 serial_sensor_bridge.py (ponte USB serial → API)
+docs/                  arquitetura, metodologia, operação, API, fontes, validação LST, sensores e capturas
+tests/                 76 testes pytest
 ```
 
 ## Qualidade e testes
 
 ```bash
-uv run pytest -q                       # 69 testes
-uv run ruff check src tests
+uv run pytest -q                       # 76 testes
+uv run ruff check src tests tools
 cd web && npm run typecheck && npm run build
 ```
 
@@ -280,7 +287,8 @@ Cobertura: parser do Alerta Rio e cache offline; IDW e LOO com/sem lapse; DEM e 
 METAR/SPECI enriquecido (REDEMET, NOAA, fallback, TTL, segurança da chave); TAF/avisos/status e
 categoria; decodificação TEMP real e sintética (inversão, níveis significativos); cache/TTL da
 sondagem; modo `sounding` com janela de 12 h e fallback; INMET (catálogo, token, cache);
-sensores próprios e demonstração; pipeline completo (lapse, anomalia, borda, troca atômica,
+sensores próprios e demonstração; ingestão HTTP de sensores (tokens compartilhado/por estação,
+validação, idempotência, rate limit, CSV concorrente e fluxo até o build); pipeline completo (lapse, anomalia, borda, troca atômica,
 recuperação de falha); cobertura/NDVI (referência, agregação, mediana de cenas, resample);
 diagnóstico por bairro (estratos, correlações parciais, resfriamento relativo, JSON do
 snapshot); covariável (modo inválido, suavização em disco, ridge, sinais, limite de efeito,

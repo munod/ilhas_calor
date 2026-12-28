@@ -39,7 +39,14 @@ curl -s http://127.0.0.1:8765/api/health
     "last_error": null,
     "last_snapshot_id": "20261227T2100"
   },
-  "log_file": "data/logs/ilhas.log"
+  "log_file": "data/logs/ilhas.log",
+  "sensor_ingest": {
+    "enabled": true,
+    "auth": "shared",
+    "stations_configured": [],
+    "rate_limit_per_minute": 120,
+    "max_future_minutes": 10
+  }
 }
 ```
 
@@ -51,6 +58,10 @@ curl -s http://127.0.0.1:8765/api/health
   e `last_snapshot_id`. Zera (`null`) ao reiniciar o servidor.
 - `log_file` é o caminho do arquivo de log em uso ou `null` quando `ILHAS_LOG_FILE` está
   desativado. O arquivo em si não é exposto pela API; os logs ficam no servidor.
+- `sensor_ingest` resume a ingestão HTTP de sensores: `enabled`, `auth`
+  (`shared`, `per_station`, `shared+per_station` ou `disabled`), `stations_configured` (IDs do
+  mapa `ILHAS_SENSOR_TOKENS`), `rate_limit_per_minute` e `max_future_minutes`. Tokens nunca
+  aparecem.
 
 ### `GET /api/manifest`
 
@@ -297,13 +308,71 @@ Se `web/dist/index.html` existir, a API monta `StaticFiles` na raiz (`/`) e serv
 worker do MapLibre e `favicon.svg`. Sem build do frontend, `GET /` retorna um JSON indicando
 como compilar.
 
-## Escrita e ingestão de sensores
+### `POST /api/sensors/observations`
 
-A API é **somente leitura**: todas as rotas são `GET` e o CORS permite apenas `GET`. Não existe
-`POST`/`PUT`/`PATCH` para enviar leituras de sensores, importar CSV ou disparar um build.
-Sensores próprios entram exclusivamente por `data/sensors.csv`, relido a cada build (manual ou
-refresh automático). O contrato de entrada, a validação e uma proposta de futuro endpoint estão
-em [SENSORES.md](SENSORES.md#8-existe-endpoint-para-receber-dados-de-sensores).
+Recebe **uma leitura de sensor próprio** e a acrescenta a `data/sensors.csv` (o mesmo arquivo
+da importação manual), de forma atômica e idempotente. É a única rota de escrita da API; as
+demais continuam `GET` e o CORS permite apenas `GET` (o sensor/script não é afetado por CORS).
+
+**Autenticação:** header `X-Sensor-Token: <token>` ou `Authorization: Bearer <token>`.
+Configure `ILHAS_SENSOR_TOKEN` (compartilhado) e/ou `ILHAS_SENSOR_TOKENS`
+(`estacao:token,estacao2:token2`). Sem token configurado a rota responde `503`.
+
+```bash
+# o token vem do .env do servidor; nunca o coloque em logs/commits
+curl -sS -X POST http://127.0.0.1:8765/api/sensors/observations \
+  -H "Content-Type: application/json" \
+  -H "X-Sensor-Token: $ILHAS_SENSOR_TOKEN" \
+  -d '{
+    "station_id": "esp32-01",
+    "name": "ESP32 fake (teste USB)",
+    "latitude": -22.9068,
+    "longitude": -43.1729,
+    "observed_at": "2026-12-28T23:05:54Z",
+    "temperature_c": 31.0,
+    "humidity_pct": 62.0
+  }'
+```
+
+| Campo | Obrigatório | Regra |
+| --- | --- | --- |
+| `station_id` | sim | 1–64 caracteres, `^[A-Za-z0-9][A-Za-z0-9._-]*$`; vira `sensor:<station_id>` internamente. |
+| `name` | não | Até 120 caracteres; padrão = `station_id`. |
+| `latitude` / `longitude` | sim | WGS84, `-90..90` / `-180..180`. |
+| `observed_at` | sim | ISO 8601 com offset ou sem offset (`America/Sao_Paulo`); até +10 min no futuro. |
+| `temperature_c` | sim | `-10..55` °C. |
+| `humidity_pct` | não | `0..100` ou `null`. |
+
+Campos extras são rejeitados (`extra="forbid"`).
+
+Resposta (`201` em criação/atualização, `200` em duplicata idêntica):
+
+```json
+{
+  "status": "created",
+  "station_id": "esp32-01",
+  "observed_at": "2026-12-28T23:05:54Z",
+  "temperature_c": 31.0,
+  "humidity_pct": 62.0,
+  "duplicate": false
+}
+```
+
+| HTTP | Significado |
+| --- | --- |
+| `201` | `status: created` (linha nova) ou `status: updated` (mesma estação/instante com valores diferentes; o último vence). |
+| `200` | `status: duplicate` — payload idêntico já existia; nada é escrito. |
+| `401` | Token ausente, formato inválido ou não autorizado para a estação. |
+| `409` | `data/sensors.csv` existente com cabeçalho inválido. |
+| `422` | Leitura inválida (regras acima, inclusive `observed_at` futuro). |
+| `429` | Limite por minuto excedido (`ILHAS_SENSOR_RATE_LIMIT`, padrão 120 por estação+token); header `Retry-After`. |
+| `503` | Ingestão desativada (nenhum token configurado). |
+
+A leitura entra no próximo build (manual ou refresh de 20 min) e segue as mesmas regras de
+tempo/QC dos sensores do CSV: horário de referência mais próximo em ±8 min, mínimo de 3
+estações reais no município, papel de estação real no IDW e no LOO. O token nunca é gravado em
+logs, respostas ou histórico (redaction). Detalhes, firmware ESP32 e ponte USB em
+[SENSORES.md](SENSORES.md#8-ingestão-http-de-sensores).
 
 ## Erros
 
