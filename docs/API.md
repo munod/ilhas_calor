@@ -297,6 +297,14 @@ Se `web/dist/index.html` existir, a API monta `StaticFiles` na raiz (`/`) e serv
 worker do MapLibre e `favicon.svg`. Sem build do frontend, `GET /` retorna um JSON indicando
 como compilar.
 
+## Escrita e ingestão de sensores
+
+A API é **somente leitura**: todas as rotas são `GET` e o CORS permite apenas `GET`. Não existe
+`POST`/`PUT`/`PATCH` para enviar leituras de sensores, importar CSV ou disparar um build.
+Sensores próprios entram exclusivamente por `data/sensors.csv`, relido a cada build (manual ou
+refresh automático). O contrato de entrada, a validação e uma proposta de futuro endpoint estão
+em [SENSORES.md](SENSORES.md#8-existe-endpoint-para-receber-dados-de-sensores).
+
 ## Erros
 
 | HTTP | `detail` | Quando |

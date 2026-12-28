@@ -80,7 +80,7 @@ Princípios:
 | `ilhas_calor/sources/redemet.py` | METAR/SPECI (REDEMET oficial com chave; fallback NOAA) com Td, QNH, vento, visibilidade e tempo; TAF/avisos/categoria via `/aerodromos/status/localidades/...`; parsing de TAF (TX/TN, validade) e cache com TTL. |
 | `ilhas_calor/sources/temp_sounding.py` | Sondagem TEMP do Galeão (83746) via REDEMET: decodificação TTAA/TTBB (FM 35), perfil vertical, Γ superfície–850 hPa e inversão nos primeiros 600 m; cache de 6 h. |
 | `ilhas_calor/sources/inmet.py` | Catálogo versionado e coleta autenticada (`TEM_INS`, UTC → local) das 6 estações (4 no município + 2 de borda). |
-| `ilhas_calor/sources/sensors.py` | Importação do CSV de sensores próprios; validação, deduplicação e normalização de fuso. |
+| `ilhas_calor/sources/sensors.py` | Importação do CSV de sensores próprios (`data/sensors.csv`); validação, deduplicação e normalização de fuso. Não há endpoint HTTP de ingestão; ver `docs/SENSORES.md`. |
 | `ilhas_calor/sources/demo_sensors.py` | 7 sensores sintéticos com curva diurna determinística; usados apenas para demonstração. |
 | `ilhas_calor/sources/open_meteo.py` | Série horária do modelo para o Centro; referência absoluta, fora do IDW. |
 | `ilhas_calor/sources/stations.py` | Cadastros versionados das estações (Alerta, INMET, METAR) e rótulos de fonte. |

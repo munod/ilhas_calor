@@ -10,6 +10,14 @@ contrato da API (`schema_version` do manifesto) pode evoluir junto com o fronten
 
 ### Adicionado
 
+- **Documentação de sensores próprios (`docs/SENSORES.md`):** formato do CSV (`data/sensors.csv`),
+  colunas obrigatórias/opcionais, limites de validação, duplicatas, casamento temporal de
+  ±8 min, horários de referência, cobertura mínima, papel no IDW/LOO, sensores de demonstração,
+  boas práticas de instalação e verificação de que **não existe endpoint HTTP para receber
+  dados de sensores** (API somente leitura; entrada apenas por CSV), com proposta de futuro
+  `POST /api/sensors/observations` ainda não implementada. README, API, ARQUITETURA e OPERACAO
+  passam a apontar para o documento.
+
 - **Logs e rastreabilidade:** configuração central em `logging_setup.py` com console + arquivo
   rotativo `data/logs/ilhas.log` (padrão 10 MB × 5), linhas em UTC com nível, PID e logger,
   `ILHAS_LOG_LEVEL`/`--debug`, `ILHAS_LOG_FILE` (vazio/`-` desativa) e

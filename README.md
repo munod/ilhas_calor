@@ -28,6 +28,7 @@ Repositório: <https://github.com/munod/ilhas_calor> · Versão atual: `0.1.0` (
 | [docs/OPERACAO.md](docs/OPERACAO.md) | Instalação, variáveis de ambiente, comandos, rotinas, systemd, proxy reverso e troubleshooting. |
 | [docs/API.md](docs/API.md) | Endpoints, exemplos com `curl`, contrato do manifesto/GeoJSON, erros e versionamento. |
 | [docs/FONTES.md](docs/FONTES.md) | Pesquisa de fontes, endpoints testados, formatos, licenças e achados (REDEMET, cobertura da terra, NDVI, MapBiomas bloqueado e LST). |
+| [docs/SENSORES.md](docs/SENSORES.md) | Sensores próprios: formato do CSV, validação/QC, casamento temporal (±8 min), boas práticas, demonstração e a ausência de endpoint de recebimento. |
 | [docs/VALIDACAO_LST.md](docs/VALIDACAO_LST.md) | Validação espacial opcional com temperatura de superfície do Landsat 8/9: método, resultados e limitações. |
 | [CHANGELOG.md](CHANGELOG.md) | Histórico de versões no formato Keep a Changelog. |
 | [CONTRIBUTING.md](CONTRIBUTING.md) | Fluxo de contribuição, padrões de código e commits, cuidados com dados e segredos. |
@@ -223,6 +224,11 @@ opcional: `humidity_pct`. `observed_at` aceita ISO 8601 com ou sem offset (sem o
 Com 12 ou mais observações reais no município, rode `uv run ilhas build --no-demo-sensors`.
 Exemplo ilustrativo em [`data/sensors.example.csv`](data/sensors.example.csv).
 
+A documentação completa — colunas, limites, duplicatas, janela de ±8 min, papel no LOO, boas
+práticas de instalação e o motivo de **não existir endpoint HTTP para receber dados de
+sensores** (a API é somente leitura; a entrada é o CSV) — está em
+[docs/SENSORES.md](docs/SENSORES.md).
+
 ## Comandos principais
 
 | Comando | Efeito |
@@ -248,7 +254,9 @@ Lista completa de opções e rotinas em [docs/OPERACAO.md](docs/OPERACAO.md).
 Rotas: `/api/health` (inclui `refresh` e `log_file`), `/api/manifest`, `/api/snapshots/{id}/surface.geojson`,
 `/api/snapshots/{id}/surface-anomaly.geojson`, `/api/snapshots/{id}/stations.geojson`,
 `/api/snapshots/{id}/bairros.json`, `/api/bairros.geojson`, `/api/municipio.geojson`, `/docs`
-e `/openapi.json`. Contrato completo em [docs/API.md](docs/API.md).
+e `/openapi.json`. Todas as rotas são de leitura (`GET`); não há `POST` para enviar dados de
+sensores (ver [docs/SENSORES.md](docs/SENSORES.md#8-existe-endpoint-para-receber-dados-de-sensores)).
+Contrato completo em [docs/API.md](docs/API.md).
 
 ```text
 src/ilhas_calor/       pipeline, DEM, cobertura/NDVI, diagnóstico, covariável, LST, API, CLI e conectores

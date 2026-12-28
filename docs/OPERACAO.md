@@ -350,7 +350,9 @@ adicione autenticação no proxy (o app não tem login).
 
 - **Versionado (Git):** código, testes, documentação, `data/reference/`, `data/sensors.example.csv`,
   `.env.example`, `uv.lock`, `web/package-lock.json`.
-- **Não versionado:** `.env`, `data/raw/`, `data/processed/`, `data/sensors.csv`, `web/dist/`.
+- **Não versionado:** `.env`, `data/raw/`, `data/processed/`, `data/logs/`, `data/sensors.csv`, `web/dist/`.
+  Sensores próprios: formato, validação e rotina em [SENSORES.md](SENSORES.md); a API não recebe
+  dados por HTTP, o CSV é lido a cada build.
 - Recuperação de desastre: clone do repositório, recriar `.env` (cofre de senhas), `uv sync`,
   `npm ci && npm run build`, `uv run ilhas build`. Caches são descartáveis.
 - Sensores próprios: mantenha uma cópia separada e versionada (fora do Git público, se
