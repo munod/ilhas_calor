@@ -4,23 +4,29 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import hashlib
+import hmac
 import logging
+import math
 import os
 import time
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import orjson
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from . import __version__
 from .config import Settings
 from .logging_setup import settings_redactor
 from .pipeline import SNAPSHOT_ID_RE
+from .sensors_store import SensorStoreError, SlidingWindowRateLimiter, append_sensor_reading
+from .timeutil import LOCAL_TZ
 
 logger = logging.getLogger(__name__)
 
@@ -31,6 +37,66 @@ SNAPSHOT_ARTIFACTS = {
     "bairros.json": "application/json",
 }
 NO_CACHE = {"Cache-Control": "no-cache"}
+SENSOR_MAX_FUTURE_MINUTES = 10
+
+
+class SensorObservationIn(BaseModel):
+    """Leitura enviada por um sensor próprio via POST /api/sensors/observations."""
+
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, allow_inf_nan=False)
+
+    station_id: str = Field(min_length=1, max_length=64, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
+    name: str | None = Field(default=None, max_length=120)
+    latitude: float = Field(ge=-90.0, le=90.0)
+    longitude: float = Field(ge=-180.0, le=180.0)
+    observed_at: datetime
+    temperature_c: float = Field(ge=-10.0, le=55.0)
+    humidity_pct: float | None = Field(default=None, ge=0.0, le=100.0)
+
+    @field_validator("observed_at")
+    @classmethod
+    def _ensure_timezone(cls, value: datetime) -> datetime:
+        # Sem offset, vale o horário de Brasília (mesma regra do CSV de sensores).
+        if value.tzinfo is None:
+            return value.replace(tzinfo=LOCAL_TZ)
+        return value.astimezone(UTC)
+
+
+def _utc_iso(moment: datetime) -> str:
+    return moment.astimezone(UTC).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def _extract_sensor_token(authorization: str | None, x_sensor_token: str | None) -> str | None:
+    if authorization:
+        parts = authorization.strip().split(None, 1)
+        if len(parts) == 2 and parts[0].lower() == "bearer" and parts[1].strip():
+            return parts[1].strip()
+        return None
+    if x_sensor_token:
+        return x_sensor_token.strip() or None
+    return None
+
+
+def _sensor_authorized(settings: Settings, station_id: str, token: str) -> bool:
+    """Confere o token contra o mapa por estação e/ou o token compartilhado (tempo constante)."""
+    presented = token.encode("utf-8")
+    per_station = settings.sensor_token_map().get(station_id)
+    if per_station and hmac.compare_digest(presented, per_station.encode("utf-8")):
+        return True
+    shared = str(settings.sensor_token or "").strip()
+    return bool(shared) and hmac.compare_digest(presented, shared.encode("utf-8"))
+
+
+def _sensor_auth_mode(settings: Settings) -> str:
+    has_shared = bool(str(settings.sensor_token or "").strip())
+    has_map = bool(settings.sensor_token_map())
+    if has_shared and has_map:
+        return "shared+per_station"
+    if has_map:
+        return "per_station"
+    if has_shared:
+        return "shared"
+    return "disabled"
 
 
 def _read_manifest(settings: Settings, *, retries: int = 3) -> dict | None:
@@ -158,6 +224,7 @@ def _not_built() -> HTTPException:
 def create_app(settings: Settings | None = None) -> FastAPI:
     settings = settings or Settings()
     refresh_state = _new_refresh_state(settings)
+    sensor_rate_limiter = SlidingWindowRateLimiter(settings.sensor_rate_limit_per_minute)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI):
@@ -203,7 +270,118 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             "latest_snapshot_id": manifest.get("latest_snapshot_id") if manifest else None,
             "refresh": dict(refresh_state),
             "log_file": str(log_path) if log_path is not None else None,
+            "sensor_ingest": {
+                "enabled": settings.sensor_ingest_enabled(),
+                "auth": _sensor_auth_mode(settings),
+                "stations_configured": sorted(settings.sensor_token_map().keys()),
+                "rate_limit_per_minute": settings.sensor_rate_limit_per_minute,
+                "max_future_minutes": SENSOR_MAX_FUTURE_MINUTES,
+            },
         }
+
+    @app.post(
+        "/api/sensors/observations",
+        status_code=201,
+        summary="Recebe uma leitura de sensor próprio",
+        responses={
+            200: {"description": "Leitura idêntica já existente (duplicata idempotente)."},
+            401: {"description": "Token ausente ou inválido."},
+            422: {"description": "Leitura inválida."},
+            429: {"description": "Limite de requisições por minuto excedido."},
+            503: {"description": "Ingestão de sensores desativada (nenhum token configurado)."},
+        },
+    )
+    def ingest_sensor_observation(
+        payload: SensorObservationIn,
+        authorization: str | None = Header(default=None),
+        x_sensor_token: str | None = Header(default=None, alias="X-Sensor-Token"),
+    ) -> JSONResponse:
+        if not settings.sensor_ingest_enabled():
+            raise HTTPException(
+                status_code=503,
+                detail="Ingestão de sensores desativada. Configure ILHAS_SENSOR_TOKEN no servidor.",
+            )
+        token = _extract_sensor_token(authorization, x_sensor_token)
+        if not token:
+            raise HTTPException(
+                status_code=401,
+                detail="Token do sensor ausente. Envie Authorization: Bearer <token> ou X-Sensor-Token.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+        if not _sensor_authorized(settings, payload.station_id, token):
+            logger.warning(
+                "Leitura de sensor rejeitada: token inválido para station_id=%s", payload.station_id
+            )
+            raise HTTPException(
+                status_code=401,
+                detail="Token do sensor inválido.",
+                headers={"WWW-Authenticate": "Bearer"},
+            )
+
+        observed_utc = payload.observed_at.astimezone(UTC)
+        now = datetime.now(tz=UTC)
+        if observed_utc > now + timedelta(minutes=SENSOR_MAX_FUTURE_MINUTES):
+            raise HTTPException(
+                status_code=422,
+                detail=(
+                    "observed_at está no futuro (além de "
+                    f"{SENSOR_MAX_FUTURE_MINUTES} min de tolerância)."
+                ),
+            )
+
+        token_fingerprint = hashlib.sha256(token.encode("utf-8")).hexdigest()[:16]
+        allowed, retry_after = sensor_rate_limiter.allow(f"{token_fingerprint}:{payload.station_id}")
+        if not allowed:
+            raise HTTPException(
+                status_code=429,
+                detail="Limite de leituras por minuto excedido para esta estação.",
+                headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
+            )
+
+        name = (payload.name or "").strip() or payload.station_id
+        reading = {
+            "station_id": payload.station_id,
+            "name": name,
+            "latitude": float(payload.latitude),
+            "longitude": float(payload.longitude),
+            "observed_at": observed_utc,
+            "temperature_c": float(payload.temperature_c),
+            "humidity_pct": None if payload.humidity_pct is None else float(payload.humidity_pct),
+        }
+        try:
+            status, _details = append_sensor_reading(settings, reading)
+        except SensorStoreError as exc:
+            logger.error("Falha ao armazenar leitura de sensor de %s: %s", payload.station_id, exc)
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except OSError as exc:  # pragma: no cover - disco/permissão
+            logger.error(
+                "Falha de E/S ao armazenar leitura de sensor de %s: %s",
+                payload.station_id,
+                type(exc).__name__,
+            )
+            raise HTTPException(status_code=500, detail="Não foi possível armazenar a leitura.") from exc
+
+        http_status = 200 if status == "duplicate" else 201
+        logger.info(
+            "Leitura de sensor recebida: station_id=%s observed_at=%s temperature_c=%.2f status=%s",
+            payload.station_id,
+            _utc_iso(observed_utc),
+            reading["temperature_c"],
+            status,
+        )
+        return JSONResponse(
+            status_code=http_status,
+            content={
+                "status": status,
+                "station_id": payload.station_id,
+                "observed_at": _utc_iso(observed_utc),
+                "temperature_c": round(reading["temperature_c"], 2),
+                "humidity_pct": None
+                if reading["humidity_pct"] is None
+                else round(reading["humidity_pct"], 2),
+                "duplicate": status == "duplicate",
+            },
+        )
 
     @app.get("/api/manifest")
     def manifest() -> Response:

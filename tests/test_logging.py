@@ -89,11 +89,15 @@ def test_configure_logging_writes_rotating_file_with_format_and_levels(tmp_path:
 def test_configure_logging_redacts_known_secrets_params_and_tracebacks(tmp_path: Path) -> None:
     secret_redemet = "chave-redemet-super-secreta-123"
     secret_inmet = "token-inmet-secreto-xyz"
+    secret_sensor_a = "token-sensor-secreto-aaa"
+    secret_sensor_b = "token-sensor-secreto-bbb"
     settings = _settings(
         tmp_path,
         log_level="DEBUG",
         redemet_api_key=secret_redemet,
         inmet_token=secret_inmet,
+        sensor_token=secret_sensor_a,
+        sensor_tokens=f"esp32-01:{secret_sensor_b}",
         log_file="logs/redacao.log",
     )
     configure_logging(settings, console=False)
@@ -101,6 +105,7 @@ def test_configure_logging_redacts_known_secrets_params_and_tracebacks(tmp_path:
     logger.info("GET https://api-redemet.decea.mil.br/mensagens/metar/SBGL?api_key=%s&data_ini=1", secret_redemet)
     logger.info("INMET https://apitempo.inmet.gov.br/token/estacao/2026-12-27/2026-12-27/A652/%s", secret_inmet)
     logger.info("parâmetro genérico token=abc123XYZ e api_key=outro-segredo")
+    logger.info("sensor recusou token %s e o mapa %s", secret_sensor_a, secret_sensor_b)
     try:
         raise RuntimeError(f"falha em https://exemplo.test/x?api_key={secret_redemet}")
     except RuntimeError:
@@ -110,6 +115,8 @@ def test_configure_logging_redacts_known_secrets_params_and_tracebacks(tmp_path:
     text = settings.log_file_path.read_text(encoding="utf-8")
     assert secret_redemet not in text
     assert secret_inmet not in text
+    assert secret_sensor_a not in text
+    assert secret_sensor_b not in text
     assert "abc123XYZ" not in text
     assert "outro-segredo" not in text
     assert "api_key=***" in text

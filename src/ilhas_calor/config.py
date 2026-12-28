@@ -163,6 +163,19 @@ class Settings(BaseSettings):
     grid_spacing_m: float = 250.0
     min_stations_for_surface: int = 3
     sensor_window_minutes: int = 8
+    # Ingestão HTTP de sensores próprios: token compartilhado ou mapa estação:token.
+    sensor_token: str = Field(
+        default="",
+        validation_alias=AliasChoices("ILHAS_SENSOR_TOKEN", "SENSOR_TOKEN"),
+    )
+    sensor_tokens: str = Field(
+        default="",
+        validation_alias=AliasChoices("ILHAS_SENSOR_TOKENS", "SENSOR_TOKENS"),
+    )
+    sensor_rate_limit_per_minute: int = Field(
+        default=120,
+        validation_alias=AliasChoices("ILHAS_SENSOR_RATE_LIMIT", "SENSOR_RATE_LIMIT"),
+    )
 
     # Correção altimétrica: Γ em °C/km. "fixed" usa o valor abaixo; "regression" tenta
     # estimar o gradiente local por regressão linear (com salvaguardas).
@@ -235,6 +248,37 @@ class Settings(BaseSettings):
     @property
     def sensors_file(self) -> Path:
         return self.data_dir / "sensors.csv"
+
+    @property
+    def sensors_lock_file(self) -> Path:
+        return self.data_dir / ".sensors.lock"
+
+    def sensor_token_map(self) -> dict[str, str]:
+        """Mapa estação → token a partir de ILHAS_SENSOR_TOKENS ("id:token,id2:token2")."""
+        mapping: dict[str, str] = {}
+        raw = str(self.sensor_tokens or "").replace(";", ",").replace("\n", ",")
+        for part in raw.split(","):
+            item = part.strip()
+            if not item:
+                continue
+            if ":" in item:
+                station, token = item.split(":", 1)
+            elif "=" in item:
+                station, token = item.split("=", 1)
+            else:
+                continue
+            station, token = station.strip(), token.strip()
+            if station and token:
+                mapping[station] = token
+        return mapping
+
+    def sensor_ingest_enabled(self) -> bool:
+        return bool(str(self.sensor_token or "").strip() or self.sensor_token_map())
+
+    def sensor_secret_values(self) -> list[str]:
+        """Valores de token de sensor que nunca devem aparecer em logs/histórico."""
+        values = [str(self.sensor_token or "").strip(), *self.sensor_token_map().values()]
+        return [value for value in values if value]
 
     @property
     def dem_reference_file(self) -> Path:

@@ -94,6 +94,8 @@ def test_api_serves_manifest_snapshots_and_geojson(settings: Settings) -> None:
     assert refresh["last_error"] is None
     assert refresh["last_snapshot_id"] is None
     assert health["log_file"].endswith("logs/ilhas.log")
+    assert health["sensor_ingest"]["enabled"] is False
+    assert health["sensor_ingest"]["auth"] == "disabled"
 
 
 def test_api_rejects_unknown_snapshot_and_arbitrary_artifacts(settings: Settings) -> None:

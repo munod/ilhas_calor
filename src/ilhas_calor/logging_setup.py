@@ -81,7 +81,9 @@ class RedactingFormatter(logging.Formatter):
 
 
 def settings_redactor(settings: Settings) -> SecretRedactor:
-    return SecretRedactor([settings.redemet_api_key, settings.inmet_token])
+    return SecretRedactor(
+        [settings.redemet_api_key, settings.inmet_token, *settings.sensor_secret_values()]
+    )
 
 
 def _resolve_level(settings: Settings, debug: bool) -> tuple[int, str, bool]:

@@ -18,11 +18,12 @@ from pathlib import Path
 
 from ..config import Settings
 from ..models import Observation, Station
+from ..sensors_store import REQUIRED_SENSOR_COLUMNS, sensor_file_lock
 from ..timeutil import LOCAL_TZ, to_utc
 
 logger = logging.getLogger(__name__)
 
-REQUIRED_COLUMNS = {"station_id", "name", "latitude", "longitude", "observed_at", "temperature_c"}
+REQUIRED_COLUMNS = set(REQUIRED_SENSOR_COLUMNS)
 
 
 @dataclass
@@ -104,35 +105,37 @@ def load_sensor_observations(settings: Settings, path: Path | None = None) -> Se
 
     warnings: list[str] = []
     by_key: dict[tuple[str, datetime], Observation] = {}
-    with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
-        reader = csv.DictReader(handle)
-        headers = set(reader.fieldnames or [])
-        missing = REQUIRED_COLUMNS - headers
-        if missing:
-            message = "cabeçalhos obrigatórios ausentes: " + ", ".join(sorted(missing))
-            return SensorFetchResult(
-                warnings=[message],
-                status={
-                    "id": "sensor",
-                    "name": "Sensores próprios",
-                    "ok": False,
-                    "mode": "erro",
-                    "file": str(csv_path),
-                    "stations_with_temperature": 0,
-                    "observations": 0,
-                    "message": message,
-                    "errors": [message],
-                },
-            )
-        for index, row in enumerate(reader, start=2):
-            observation, warning = parse_sensor_row(row, index)
-            if warning:
-                warnings.append(warning)
-                continue
-            if observation is None:
-                continue
-            key = (observation.station.id, to_utc(observation.observed_at))
-            by_key[key] = observation
+    # Lock compartilhado: a ingestão HTTP escreve sob lock exclusivo no mesmo arquivo.
+    with sensor_file_lock(settings, exclusive=False):
+        with csv_path.open("r", encoding="utf-8-sig", newline="") as handle:
+            reader = csv.DictReader(handle)
+            headers = set(reader.fieldnames or [])
+            missing = REQUIRED_COLUMNS - headers
+            if missing:
+                message = "cabeçalhos obrigatórios ausentes: " + ", ".join(sorted(missing))
+                return SensorFetchResult(
+                    warnings=[message],
+                    status={
+                        "id": "sensor",
+                        "name": "Sensores próprios",
+                        "ok": False,
+                        "mode": "erro",
+                        "file": str(csv_path),
+                        "stations_with_temperature": 0,
+                        "observations": 0,
+                        "message": message,
+                        "errors": [message],
+                    },
+                )
+            for index, row in enumerate(reader, start=2):
+                observation, warning = parse_sensor_row(row, index)
+                if warning:
+                    warnings.append(warning)
+                    continue
+                if observation is None:
+                    continue
+                key = (observation.station.id, to_utc(observation.observed_at))
+                by_key[key] = observation
 
     observations = sorted(by_key.values(), key=lambda obs: (obs.observed_at, obs.station.id))
     stations = {obs.station.id for obs in observations}

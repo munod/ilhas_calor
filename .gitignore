@@ -10,8 +10,12 @@ web/dist/
 data/raw/
 data/processed/
 data/logs/
+firmware/esp32_sensor/src/secrets.h
+firmware/esp32_sensor/.pio/
 !data/raw/.gitkeep
 !data/processed/.gitkeep
 data/.build.lock
+data/.sensors.lock
 data/.processed.*
+data/sensors.csv
 
